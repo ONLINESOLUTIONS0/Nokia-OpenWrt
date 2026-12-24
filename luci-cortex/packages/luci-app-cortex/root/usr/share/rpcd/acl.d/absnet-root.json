@@ -1,26 +1,35 @@
 {
 	"absnet-root": {
-		"description": "ABSNet ISP super-admin (root) clean console API. Never assign to customer accounts.",
+		"description": "ABSNet ISP super-admin (root) Nokia-style console API. Never assign to customer accounts.",
 		"read": {
 			"ubus": {
-				"absnet.root": [ "get_all", "tailscale_status" ]
+				"absnet.root": [ "get_all", "get_logs", "tailscale_status" ]
 			}
 		},
 		"write": {
 			"ubus": {
 				"absnet.root": [
 					"set_internet",
+					"del_internet",
 					"set_wifi",
+					"add_wifi",
+					"del_wifi",
 					"set_lan",
 					"add_portfwd",
 					"del_portfwd",
 					"set_access_mode",
 					"set_device_access",
 					"allow_all_current",
+					"set_dmz",
+					"set_firewall",
 					"set_tr069",
+					"set_upnp",
+					"set_ddns",
+					"set_voice",
 					"set_service",
 					"set_hostname",
 					"set_password",
+					"diag_run",
 					"restart_wifi",
 					"reboot",
 					"tailscale_toggle",
