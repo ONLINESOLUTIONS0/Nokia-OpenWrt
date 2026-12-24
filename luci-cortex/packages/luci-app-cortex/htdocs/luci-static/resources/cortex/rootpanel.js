@@ -69,6 +69,7 @@ const SIMPLE_MENU = [
 	{ id: 'devices', icon: 'monitor-smartphone', label: 'Devices', children: [] },
 	{ id: 'lanports', icon: 'network', label: 'LAN & Ports', children: [] },
 	{ id: 'tailscale', icon: 'waypoints', label: 'Tailscale', children: [] },
+	{ id: 'tr069', icon: 'shield', label: 'TR-069 / ACS', children: [] },
 	{ id: 'system', icon: 'server-cog', label: 'System', children: [] }
 ];
 
@@ -426,6 +427,7 @@ return baseclass.extend({
 			if (this.tab == 'devices') return this.drawSecAccess();
 			if (this.tab == 'lanports') return this.drawSimpleLanPorts();
 			if (this.tab == 'tailscale') { this.sub = 'tailscale'; return this.drawApplication(); }
+			if (this.tab == 'tr069') { this.sub = 'tr069'; return this.drawApplication(); }
 			if (this.tab == 'system') return this.drawSimpleSystemModern();
 			return this.drawSimpleHome();
 		}
