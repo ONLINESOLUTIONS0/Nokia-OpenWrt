@@ -68,6 +68,26 @@ jobs:
           echo "CORTEX_SHA=$CORTEX_SHA"
           grep cortex DTTOS-wrt-main/configs/feeds.conf
 
+      - name: Inject build-time password hashes from GitHub Secrets
+        env:
+          ABSNET_ROOT_PW_HASH: ${{ secrets.ABSNET_ROOT_PW_HASH }}
+          ABSNET_ADMIN_PW_HASH: ${{ secrets.ABSNET_ADMIN_PW_HASH }}
+        run: |
+          if [ -n "${ABSNET_ROOT_PW_HASH:-}" ] || [ -n "${ABSNET_ADMIN_PW_HASH:-}" ]; then
+            case "${ABSNET_ROOT_PW_HASH:-}${ABSNET_ADMIN_PW_HASH:-}" in
+              *"'"*) echo "::error::Password hash must not contain single quotes"; exit 1 ;;
+            esac
+            umask 077
+            {
+              [ -n "${ABSNET_ROOT_PW_HASH:-}" ] && printf "ABSNET_ROOT_PW_HASH='%s'\n" "$ABSNET_ROOT_PW_HASH"
+              [ -n "${ABSNET_ADMIN_PW_HASH:-}" ] && printf "ABSNET_ADMIN_PW_HASH='%s'\n" "$ABSNET_ADMIN_PW_HASH"
+            } > DTTOS-wrt-main/configs/files/etc/absnet-pw-hashes
+            chmod 600 DTTOS-wrt-main/configs/files/etc/absnet-pw-hashes
+            echo "Injected build-time password hash overrides into /etc/absnet-pw-hashes (0600)."
+          else
+            echo "No ABSNET_*_PW_HASH secrets configured; image keeps blank root and default admin/admin."
+          fi
+
       - name: Prepare OpenWrt (base + patches, feeds, overlay, config)
         run: DTTOS-wrt-main/ci/build.sh prepare
 
