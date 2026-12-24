@@ -906,7 +906,7 @@ return baseclass.extend({
 				E('option', { 'value': 'traceroute' }, [ 'Traceroute' ]),
 				E('option', { 'value': 'nslookup' }, [ 'DNS Lookup (nslookup)' ])
 			]);
-			const inTarget = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '8.8.8.8 or google.com', 'value': '127.0.0.1' });
+			const inTarget = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '8.8.8.8 or google.com', 'value': 'google.com' });
 			const inCnt = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '1', 'max': '8', 'value': '4' });
 			const pre = E('pre', { 'class': 'nk-pre' }, [ this.diagOut || _('Run Ping, Traceroute, or DNS Lookup to test connectivity.') ]);
 			const meta = E('small', { 'class': 'abc-card-sub' }, [ this.diagMeta ]);
@@ -2589,7 +2589,7 @@ return baseclass.extend({
 				E('option', { 'value': 'traceroute' }, [ 'Traceroute' ]),
 				E('option', { 'value': 'nslookup' }, [ 'DNS Lookup (nslookup)' ])
 			]);
-			const inTarget = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '8.8.8.8 or google.com', 'value': '127.0.0.1' });
+			const inTarget = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '8.8.8.8 or google.com', 'value': 'google.com' });
 			const inCnt = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '1', 'max': '8', 'value': '4' });
 			const pre = E('pre', { 'class': 'nk-pre' }, [ this.diagOut || _('Run Ping, Traceroute, or DNS Lookup to inspect network reachability.') ]);
 			const meta = E('small', { 'class': 'abc-card-sub' }, [ this.diagMeta ]);
