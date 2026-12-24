@@ -1,0 +1,245 @@
+# Working on DTTOS-wrt-main
+
+Instructions for anyone, human or AI agent, who changes this repository.
+This repo is what every DTTOS router shares: the image overlay
+(`configs/files`), the packages (`packages/`), the OpenWrt patches, and the
+Nokia G-2425G's installer and flash tools. The web UI and the `cortex-*` services
+live in a separate repo, [luci-cortex](https://github.com/dtechterminal/luci-cortex),
+pinned by commit in `configs/feeds.conf`. Its `AGENTS.md` has the UI rules.
+
+## 0. This is the parent repository
+
+DTTOS-wrt-main holds what every router shares. Each router has a child
+repository (`ci/children.tsv`) with its `device/` directory and `parent.lock`.
+
+- A change here that touches the firmware makes every `yes` child build and
+  publish a pre-release. Think about every router, not only the Nokia.
+- Anything true of one router only goes into that child's `device/`: packages
+  to leave out (`DROP_PACKAGES`), files to drop, its own files and settings,
+  and its board (`openwrt-patches/`, on top of ours) when OpenWrt has none.
+- `.github/workflows/build-child.yml` (with `build-image.yml`) is the one release workflow. Children
+  call it at `main`, so a mistake in it stops every router's releases.
+- `gh workflow run image.yml --ref <branch>` builds the Nokia image from a
+  branch and publishes nothing. Do it before merging a kernel or OpenWrt bump.
+- `ci/children.sh affects` decides what counts as a firmware change. A new
+  top-level directory that is not firmware must be added to its skip list.
+- Nothing is released from this repository, and it gets no `v*` tags. The
+  ones here are the Nokia's, from before the split.
+- The shared config and files are the Nokia G-2425G's, the first router. Its
+  child (g2425g-openwrt) has only its name, its README, install guide and
+  release notes. Never rename that repository: installed routers refuse
+  downloads from any other address.
+- Section 2 is about the Nokia, the only router with a unit to test on.
+
+## 1. Single source of truth
+
+Every fact lives in one place: a list, a default, a limit, a path, a port,
+a name, a table number, a regex or a helper. Everything else reads it from
+there. Do not type it out a second time.
+
+### Where facts live
+
+| Kind of fact | Its one home | How other code reaches it |
+|---|---|---|
+| Voice: codecs, providers, regions, SIP/RTP/web phone ports and rules, expiry, call log, line and FXS names, Asterisk paths | `packages/g2425g-voice/files/voice.uc` (module `g2425g.voice`) | ucode: `import * as voice from 'g2425g.voice'`. Shell: `voice-paths.sh` (installed as `/usr/share/g2425g-voice/paths.sh`), which `ci/ssot.d/voice.sh` checks against `voice.uc`. Web UI: `cortex.voice status` (`catalog`, `cwmp`) |
+| TR-069: modes, inform interval bounds and default, connection-request port, ACS URL rule, identity sources, state paths, provider presets (the JioFiber ACS and the box it replaces) | `voice.uc` (`CWMP_*`, `cwmp_paths()`, `JIO_ACS`, `JIO_ONT`, `cwmp_preset()`) | `cwmp.uc`, `cwmp-dm.uc`, `cwmp-render.uc` and the init import or source them. The web UI gets them in `cortex.voice status` |
+| Voice VLAN routing table | `g2425g-cwmp` `cwmp.uc` `voip_table()` | omci uci-defaults call it with `ucode -e` |
+| IMS: profiles, hand-off file, contexts, Jio hosts and ASNs | `voice.uc` (`PROVIDERS`, `IMS_*`) and `g2425g-ims/files/ims-profiles.json` | `g2425g-ims` imports `g2425g.voice` |
+| Fibre: netdev `pon0`, driver and sysfs paths, kernel modules, dBm conversion | `packages/g2425g-gpon/files/gpon.sh` and `cortex.gpon` status | scripts source `gpon.sh`. The UI reads `cortex.gpon status` (e.g. `tx_power_dbm`) |
+| WiFi factory EEPROMs: the `wifi-cal` block (offset, layout, cells) and where the EEPROMs come from (extfs, stock config UBI) | `configs/files/lib/g2425g/wifi-cal.sh` | `/lib/preinit/82_g2425g_wifi_cal` sources it. The device tree (patch 0052) and the flash tools are checked by `ci/ssot.d/hw-wifi.sh` |
+| Release: repo slug, tag format, asset names, notes heading, tools list | `ci/build.sh` and `voice-addon.sh` (on the router: `cortex-update.settings.repo`) | checked by `ci/ssot.d/release.*` and `ci/build.sh lint` |
+| SSH key exchange the image's dropbear must offer (post-quantum ML-KEM768 and sntrup761 hybrids, Curve25519 and DH group14 fallbacks) | `ci/build.sh` `SSH_KEX` | `configs/g2425g-test.diffconfig` selects each `CONFIG_DROPBEAR_*` symbol. `ci/build.sh` checks it in lint (diffconfig), prepare (`.config` after defconfig) and the image check (strings of the built `/usr/sbin/dropbear`). Guard: `ci/ssot.d/ssh.tsv` |
+| Release signature: format v1 header, size limit, algorithms (Ed25519 + ML-DSA-65), owner key directory, the luci-cortex keys path, the OpenSSL 3.5 container | `tools/release/lib.sh` (asset name `SIG_ASSET` in `ci/build.sh`) | `tools/release/*.sh` source it; `ci/build.sh lint` checks it against luci-cortex `update.uc` and `cortex-sigverify.c`; guarded by `ci/ssot.d/release.*` |
+
+The guard rules are the complete index: about 100 rules in `ci/ssot.d/*.tsv`.
+Column 2 of each rule says where its fact lives. Read them before adding a
+constant.
+
+### How to add or change a fact
+
+1. Look for the fact first: `grep -rn` its value across `packages/`,
+   `configs/files`, `installer/`, `tools/` and `ci/`, and in luci-cortex too.
+2. Put it in its home module and export it. If shell needs it, add it to
+   that package's shell include (`voice-paths.sh`, `gpon.sh`) with an
+   equality check in `ci/ssot.d/<topic>.sh`.
+3. Values the web UI needs go out over RPC (the package's rpcd `status`).
+   The UI ships separately, so it keeps a fallback for older firmware, and a
+   host test checks that fallback against the router's value.
+4. Add a guard rule so the copy cannot come back (next section).
+
+### The guard: `ci/ssot.sh`
+
+- `ci/ssot.d/<topic>.tsv` holds one rule per line, separated by TABs:
+  1. the pattern (ERE)
+  2. where the fact lives
+  3. the files allowed to hold it (path suffixes, `|` or `,`)
+  4. an optional scope (path globs)
+  5. an optional sample copy
+
+  An empty column followed by a filled one is written `-`.
+- `ci/ssot.d/<topic>.plant` holds planted copies, one per line. Each must be
+  caught (this is the self-test).
+- `ci/ssot.d/<topic>.sh` holds equality checks, for facts that must stay
+  written out in several files (patches, device tree, preinit shell). Each
+  exits non-zero on drift.
+- Run `sh ci/ssot.sh` before every commit. CI runs it on every push and
+  pull request (`.github/workflows/test.yml`) and before release builds.
+
+### Copies that are still duplicated on purpose
+
+These are known duplicates. Each has a reason: either changing it without
+testing on the router could cost the box, the phone line or the fibre
+registration, or it needs the owner's decision. Until they are merged, **a
+change to one copy must be made to every copy, and tested on a router**:
+
+- Boot-flag words and the `show` parser: `configs/files/lib/g2425g/bootflag.sh`,
+  `configs/files/usr/share/rpcd/ucode/g2425g-slot.uc`, `installer/install.sh`,
+  `packages/g2425g-voice/files/g2425g-voice.run`, `tools/flash/bootflag.c`.
+- The boot-healthy test: `g2425g-bootcount`, `g2425g-slot.uc`,
+  `g2425g-fxs.init`, `g2425g-voice.run`, `ci/build.sh`.
+- Flash slot names (`linux` = A, `image1` = B) and the UBI offset:
+  `tools/flash/common.h`, `kernelwrite.c`, `installer/install.sh`,
+  `ci/build.sh`, patches 0002 and 0005. The 41.5 MiB slot size of the
+  issue #72 layout (`SLOT_SIZE_415M`, read-only support): `common.h`,
+  `common.c` (`procmtd_layout_415m`), `installer/install.sh`,
+  `tools/flash/mkfixture.py` (`ci/ssot.d/release.sh` checks the copies).
+- The `ri` factory record and its readers, and the `/proc/mtd` helper:
+  `gpon-onu`, `omci` `identity.c`, `ims-identity.uc`, `cwmp-dm.uc`, and
+  luci-cortex `cortex-hw.uc`.
+- ONU serial, PLOAM, LOID, hardware version and TR-069 OUI formats, and the identity
+  checksum: `onu-identity.c`, omci `identity.c`, `g2425g-fibre.*`,
+  `g2425g-gpon-onu.sh`, cwmp.uc `onu_override()`, and luci-cortex
+  `cortex/set.js` (`gponIdFields`).
+- PPE switch files and parameters (`/etc/econet-ppe*`): preinit
+  `05_wait_lan`, `81_g2425g_ppe_latch`, the PPE watchdog, `96-g2425g-ppe`.
+- FXS device-tree nodes, driver binding and DXS firmware names: the fxs
+  dtsi, patch 0009, `g2425g-fxs.init`, `extract-dxs-firmware.sh`.
+- The upstream ISP lookups stay separate (owner, 2026-12-08): Cloudflare in
+  the UI's `cortex-isp`, Team Cymru in g2425g-ims.
+
+The SIP account limit is one value: `voice.MAX_ACCOUNT_SECTIONS` (8, twice
+`MAX_ACCOUNTS`), for both the web UI (cortex.voice) and TR-069 AddObject.
+
+## 2. Safety on real hardware
+
+- Test images go into **slot B only, with a one-shot boot**. Slot A keeps
+  the working firmware. Never change the boot flags or slot A by hand.
+- Every firmware must keep key-only SSH from preinit (port 22 on the LAN
+  address).
+- Never reload the PPE (hardware NAT) at runtime. It has wedged the router.
+  Any guard script must end in `reboot -f` if the router loses LAN
+  reachability.
+- Do not change boot, flash, ONU identity or PPE code without a test on a
+  router (see the list above).
+- Do not run tools on the router with `--help` to learn what they do. Some
+  start daemons. Read the source instead.
+
+## 3. Tests
+
+Run these before every commit, from the top of the repo:
+
+```sh
+export UCODE_HOST=<openwrt>/staging_dir/hostpkg   # host ucode (or CI's build)
+export TMPDIR=<a scratch dir you own>
+sh ci/ssot.sh
+bash ci/test-lint.sh
+for t in packages/*/tests/run.sh; do sh "$t" || echo "FAIL $t"; done
+for t in tools/test/*/test.sh; do sh "$t" || echo "FAIL $t"; done
+```
+
+New shared modules need a host test. The tests stub `uci`, `ubus` and the
+filesystem (see `packages/g2425g-voice/tests/stubs`). Never let a test reach
+a real router.
+
+ucode notes:
+- Use ES modules (`import { x } from 'mod'`).
+- No `\s \d \w` inside `[...]`; write `[ \t]` or `[0-9]`.
+- musl caps regex repeats at 255.
+- A module imported from another package needs that package in `DEPENDS`
+  and must be installed by its Makefile.
+
+## 4. Data hygiene (this repo is public)
+
+- No passwords, phone numbers, SIP domains, WAN addresses, serial numbers
+  or real ISP account data. That covers code, fixtures, tests, notes and
+  commit messages.
+- Fixtures use documentation values only: `192.0.2.x`, `198.51.100.x`,
+  `203.0.113.x`, `2001:db8::/32`, `example.net`.
+- Scan the staged diff before every commit:
+
+  ```sh
+  git diff --cached | grep '^+' | grep -nE '[0-9]{10,}|192\.168\.56|172\.17\.|10\.255\.|100\.(8|9)[0-9]\.|2402:e280'
+  ```
+
+  Then add any provider-specific names or account ids you work with to that
+  pattern.
+
+## 5. Commits, pull requests, releases
+
+- Branches are `ssot/<topic>`, `perf/<topic>`, `ui/<topic>`, `fix/<topic>` or
+  `feat/<topic>`. Open one pull request per coherent topic. Never push to
+  `main`. Merge with rebase (the history is linear).
+- Commit messages have a short plain-English subject. The body says what
+  moved where and why. AI agents end the message with a `Co-Authored-By:`
+  trailer naming the model.
+- Any change to a package's shipped files bumps that package's
+  `PKG_RELEASE`, so routers that install packages one at a time see the
+  update.
+- After luci-cortex pull requests merge, bump the pin in
+  `configs/feeds.conf` in its own pull request.
+- `main` is protected on this repo, g2425g-openwrt and luci-cortex: every change goes through a pull
+  request whose `test` check passes, merged by rebase. No force pushes.
+- Every firmware change here builds a pre-release for each child by itself
+  (owner's decision, 2026-12-23). No router is offered a pre-release.
+- The Nokia's routers are offered one release a day (owner's decision,
+  2026-12-21): the newest pre-release is tested, signed and promoted at
+  14:00 IST. A fix is not promoted on its own; an urgent one (a regression
+  that breaks routers) is the owner's call.
+- Tags are made by the release workflow, in the router's own repository. For
+  the Nokia it then opens a pull request there (branch `readme/<tag>`) with
+  the README one-liner; merge it after the release is promoted.
+- Signing (`tools/release/sign.sh`) and promoting (`promote=<tag>`) need
+  the owner's keys, which never touch GitHub, so a tag only makes a
+  pre-release that no router is offered. The owner signs and promotes, or
+  the repo monitor does it after a passed router test (below).
+
+### The repo monitor
+
+A Claude bot (owner's decisions, 2026-12-16 and 2026-12-21) runs on the
+owner's server and wakes on GitHub activity. It watches OpenWrt's main branch,
+Linux 6.18 stable releases, and this repo's issues and pull requests. The owner gave it these powers, which override
+the owner-only and router-test rules above for its own work:
+
+- open pull requests (kernel and OpenWrt base bumps, issue fixes);
+- keep the OpenWrt base at current `main` (owner's decision, 2026-12-22): at
+  most one bump a day, together with the pins of OpenWrt's own feeds in
+  `configs/feeds.conf` and the patches in `configs/feed-patches`. Its tools
+  merge a bump only with a green full image build, and take a feed pin only
+  when the commit is on that feed's own default branch;
+- merge **its own** pull requests by rebase once the `test` check passes,
+  even for boot, flash, ONU identity, PPE or base changes it could not test
+  on a router (it says so in the pull request);
+- router-test **its own** pull requests for fibre code that runs in userspace
+  (`packages/g2425g-omci` without `kmod/`, the `cortex.gpon` status) on the
+  owner's router, and merge them only after a pass on that exact commit
+  (owner's decision, 2026-12-22): one a day, at night, backup first, and the
+  release and settings always go back on afterwards. Its tools leave kernel
+  modules, the laser driver, boot, flash and PPE pull requests to the owner's PC
+  (upstream bumps excepted): when those crash, the router falls back to the
+  stock firmware, which the bot can't log in to;
+- ship one Nokia release a day (owner's decision, 2026-12-21): install the
+  newest published pre-release on the owner's router with sysupgrade (settings
+  kept, after a backup), check it comes back on that release with the fibre
+  in O5 and SIP registered as before, and only then sign it with the
+  owner's keys and promote it. A failed test stops the release and goes to
+  the owner. The bot never holds the keys or the router login itself:
+  root-owned tools on its server use them for these two steps only.
+
+It never merges other people's pull requests, never pushes to `main`
+directly, never force-pushes, never changes boot flags, slots or the PPE on
+the router, and never signs a release that hasn't passed its router test.
+
+## 6. Wording
+
+Write plain words in user-facing text, commit messages and notes. Spell
+things the way the UI does: "VoIP", "LAN 1", "WiFi", "Fibre".

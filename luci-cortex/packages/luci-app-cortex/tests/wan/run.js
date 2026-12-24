@@ -1,0 +1,985 @@
+#!/usr/bin/env node
+/*
+ * Host unit tests for cortex/wan.js read()/save() of IPv6 on WAN
+ * connections, and for the facts wan.js, wanform.js and the WAN rpcd
+ * share with cortex/set.js and data.js: uci is an in-memory store, LuCI's
+ * baseclass and the VLAN modules are stubbed, set.js and data.js are the
+ * real ones. Addresses are documentation ones (RFC 3849/5737).
+ *
+ *   node run.js
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const RES = path.join(__dirname, '../../htdocs/luci-static/resources');
+const SRC = path.join(RES, 'cortex/wan.js');
+const L = { toArray: (x) => x == null || x === '' ? [] : Array.isArray(x) ? x : String(x).split(/\s+/).filter(Boolean), env: {}, resource: (x) => x };
+const _ = (s) => s;
+String.prototype.format = function(...a) { let i = 0; return this.replace(/%[sd]/g, () => String(a[i++])); };
+
+/* cortex/data.js and set.js on this uci */
+function shared(uci) {
+	const rpc = { declare: () => () => Promise.resolve(null) };
+	const data = new Function('L', 'baseclass', 'rpc', 'poll', 'uci', '_', 'E', 'document', fs.readFileSync(path.join(RES, 'cortex/data.js'), 'utf8'))(
+		L, { extend: (o) => o }, rpc, {}, uci, _, () => ({}), {});
+	const set = new Function('L', 'baseclass', 'dom', 'uci', 'ui', 'rpc', 'data', '_', 'E', fs.readFileSync(path.join(RES, 'cortex/set.js'), 'utf8'))(
+		L, { extend: (o) => o }, {}, uci, {}, rpc, data, _, () => ({}));
+
+	return { data, set };
+}
+
+function world(sections, mwan, zones) {
+	const confs = { network: sections.map((s) => Object.assign({}, s)),
+		firewall: zones || [ { '.name': 'wanzone', '.type': 'zone', name: 'wan', network: [ 'wan' ] } ],
+		'cortex-multiwan': (mwan || []).map((s) => Object.assign({}, s)) };
+	let nid = 0;
+	const find = (c, sid) => confs[c].filter((s) => s['.name'] == sid)[0];
+	const uci = {
+		sections: (c, t) => confs[c].filter((s) => !t || s['.type'] == t),
+		get: (c, sid, o) => o == null ? find(c, sid) : find(c, sid)?.[o],
+		set: (c, sid, o, v) => { find(c, sid)[o] = v; },
+		unset: (c, sid, o) => { delete find(c, sid)[o]; },
+		add: (c, t, name) => { const sid = name || `new${++nid}`; confs[c].push({ '.name': sid, '.type': t }); return sid; },
+		remove: (c, sid) => { confs[c] = confs[c].filter((s) => s['.name'] != sid); }
+	};
+	const { set, data } = shared(uci);
+	const code = fs.readFileSync(SRC, 'utf8');
+	/* random bytes: a fixed pattern, so the MAC is known */
+	const crypto = { getRandomValues: (b) => { b.forEach((_, i) => { b[i] = 0x11 * (i + 1); }); return b; } };
+	/* the real LAN bridge lookup of cortex/vlan.js, over this uci */
+	const vreal = new Function('baseclass', 'L', '_', fs.readFileSync(path.join(RES, 'cortex/vlan.js'), 'utf8'))({ extend: (o) => o }, L, _);
+	const vlan = { lanBridge: vreal.lanBridge, model: vreal.model, write: vreal.write };
+	const vui = { io: { sections: uci.sections, add: uci.add, remove: uci.remove, put: (c, sid, o, v) => set.put(c, sid, o, v) } };
+	const wan = new Function('baseclass', 'uci', 'set', 'vlan', 'vui', 'L', '_', 'crypto', code)({ extend: (o) => o }, uci, set, vlan, vui, L, _, crypto);
+
+	return { wan, set, data, uci, confs, net: (sid) => find('network', sid) || null };
+}
+
+let pass = 0, fail = 0;
+
+function t(name, fn) {
+	try { fn(); pass++; }
+	catch (e) { fail++; console.log(`FAIL ${name}: ${e.message}`); }
+}
+
+function eq(a, b, what) {
+	if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`);
+}
+
+/* a provider's IPv6-only voice VLAN, static IPv6 on the interface (LuCI style) */
+const VOIP = { '.name': 'voip6', '.type': 'interface', proto: 'static', device: 'lan1.42', ip6addr: '2001:db8:66::7/64', ip6gw: '2001:db8:66::1',
+	dns: [ '2001:db8::53' ] };
+
+t('inline static IPv6 reads as Static', () => {
+	const { wan } = world([ VOIP ]);
+	const r = wan.read(VOIP);
+
+	eq(r.v6mode, 'static', 'v6mode');
+	eq(r.ip6addr, '2001:db8:66::7/64', 'ip6addr');
+	eq(r.ip6gw, '2001:db8:66::1', 'ip6gw');
+	eq([ r.dns1, r.dns6a ], [ '', '2001:db8::53' ], 'dns split');
+	eq(r.address, '', 'no IPv4');
+});
+
+t('untouched save changes nothing', () => {
+	const { wan, net } = world([ VOIP ]);
+	const before = JSON.stringify(net('voip6'));
+
+	wan.save('voip6', wan.read(net('voip6')), [ 'lan1' ]);
+	eq(JSON.stringify(net('voip6')), before, 'interface');
+	eq(net('voip66'), null, 'no companion');
+});
+
+t('editing the inline address keeps it on the interface', () => {
+	const { wan, net } = world([ VOIP ]);
+	const v = wan.read(net('voip6'));
+
+	v.ip6addr = '2001:db8:66::8/64';
+	v.dns6b = '2001:db8::54';
+	wan.save('voip6', v, [ 'lan1' ]);
+	eq(net('voip6').ip6addr, '2001:db8:66::8/64', 'ip6addr');
+	eq(net('voip6').dns, [ '2001:db8::53', '2001:db8::54' ], 'dns');
+	eq(net('voip66'), null, 'no companion');
+});
+
+t('IPv6 off removes the inline address', () => {
+	const { wan, net } = world([ VOIP ]);
+	const v = wan.read(net('voip6'));
+
+	v.v6mode = 'off';
+	v.address = '198.51.100.7'; v.netmask = '255.255.255.0'; v.gateway = '198.51.100.1';
+	wan.save('voip6', v, [ 'lan1' ]);
+	eq([ net('voip6').ip6addr, net('voip6').ip6gw, net('voip6').dns ], [ undefined, undefined, undefined ], 'IPv6 gone');
+	eq(net('voip6').ipaddr, '198.51.100.7', 'IPv4 set');
+});
+
+t('IPv6 to DHCPv6 moves to a companion', () => {
+	const { wan, net } = world([ VOIP ]);
+	const v = wan.read(net('voip6'));
+
+	v.v6mode = 'dhcpv6';
+	wan.save('voip6', v, [ 'lan1' ]);
+	eq(net('voip6').ip6addr, undefined, 'inline gone');
+	eq([ net('voip66')?.proto, net('voip66')?.device ], [ 'dhcpv6', 'lan1.42' ], 'companion');
+});
+
+t('to DHCP drops the inline IPv6', () => {
+	const { wan, net } = world([ VOIP ]);
+	const v = wan.read(net('voip6'));
+
+	v.proto = 'dhcp'; v.v6mode = 'off'; v.dns4auto = true;
+	wan.save('voip6', v, [ 'lan1' ]);
+	eq([ net('voip6').proto, net('voip6').ip6addr, net('voip6').dns ], [ 'dhcp', undefined, undefined ], 'interface');
+});
+
+t('a companion still wins over inline', () => {
+	const { wan, net } = world([ { '.name': 'wan', '.type': 'interface', proto: 'static', device: 'lan1', ipaddr: '198.51.100.7/24', gateway: '198.51.100.1' },
+		{ '.name': 'wan6', '.type': 'interface', proto: 'dhcpv6', device: 'lan1' } ]);
+
+	eq(wan.read(net('wan')).v6mode, 'dhcpv6', 'v6mode');
+});
+
+t('static IPv4 without IPv6 still reads off', () => {
+	const { wan, net } = world([ { '.name': 'wan', '.type': 'interface', proto: 'static', device: 'lan1', ipaddr: '198.51.100.7/24', gateway: '198.51.100.1', dns: [ '192.0.2.53' ] } ]);
+	const r = wan.read(net('wan'));
+
+	eq([ r.v6mode, r.dns1, r.address, r.netmask ], [ 'off', '192.0.2.53', '198.51.100.7', '255.255.255.0' ], 'read');
+});
+
+/* additional PPPoE sessions: a macvlan with a MAC of its own */
+const FIBRE = { '.name': 'wan', '.type': 'interface', proto: 'pppoe', device: 'pon0.10', username: 'user1', password: 'pw1' };
+const MWAN = [ { '.name': 'main', '.type': 'settings', mode: 'failover' }, { '.name': 'wan', '.type': 'wan', priority: '1', weight: '50' },
+	{ '.name': 'usb', '.type': 'wan', priority: '2', weight: '50' } ];
+const devs = (net, confs) => confs.network.filter((s) => s['.type'] == 'device');
+const session = (w) => { const v = w.wan.read(null); Object.assign(v, { name: 'wan2', port: 'pon0', tagged: true, vlan: '10', proto: 'pppoe', user: 'user1', pass: 'pw1' }); w.wan.save(null, v, []); return w; };
+
+t('a second PPPoE session on the VLAN gets its own macvlan and MAC', () => {
+	const w = session(world([ FIBRE ], MWAN));
+	const mv = devs(w.net, w.confs);
+
+	eq(w.net('wan2').device, 'mv-wan2', 'device');
+	eq(mv.length, 1, 'one device section');
+	eq([ mv[0].type, mv[0].name, mv[0].ifname, mv[0].mode, mv[0].cortex_auto ], [ 'macvlan', 'mv-wan2', 'pon0.10', 'private', '1' ], 'macvlan');
+	eq(mv[0].macaddr, '12:22:33:44:55:66', 'locally administered unicast MAC');
+	eq(w.net('wan').device, 'pon0.10', 'the first session keeps the VLAN');
+	eq(w.net('wan2').metric, '10', 'a metric behind the first session');
+	eq(w.confs.firewall[0].network, [ 'wan', 'wan2' ], 'wan zone');
+	const m = w.confs['cortex-multiwan'].filter((s) => s['.name'] == 'wan2')[0];
+	eq([ m['.type'], m.priority, m.weight ], [ 'wan', '3', '50' ], 'joins WAN Mode last');
+});
+
+t('a session reads as the port and VLAN, with no MAC clone', () => {
+	const w = session(world([ FIBRE ], MWAN));
+	const r = w.wan.read(w.net('wan2'));
+
+	eq([ r.port, r.tagged, r.vlan, r.macaddr ], [ 'pon0', true, '10', '' ], 'read');
+	eq(w.wan.baseDev('mv-wan2'), 'pon0.10', 'baseDev');
+	eq(w.wan.mtuDevs('mv-wan2'), [ 'pon0', 'pon0.10', 'mv-wan2' ], 'mtuDevs');
+});
+
+t('untouched saves of both sessions change nothing', () => {
+	const w = session(world([ FIBRE ], MWAN));
+	const before = JSON.stringify(w.confs);
+
+	w.wan.save('wan2', w.wan.read(w.net('wan2')), []);
+	w.wan.save('wan', w.wan.read(w.net('wan')), []);
+	eq(JSON.stringify(w.confs), before, 'config');
+});
+
+t('without cortex-multiwan a session is still created', () => {
+	const w = session(world([ FIBRE ]));
+
+	eq(w.net('wan2').device, 'mv-wan2', 'device');
+	eq(w.confs['cortex-multiwan'].length, 0, 'no WAN Mode section');
+});
+
+t('a session\'s MAC clone replaces the random MAC, and back', () => {
+	const w = session(world([ FIBRE ], MWAN));
+	const v = w.wan.read(w.net('wan2'));
+
+	w.wan.save('wan2', Object.assign({}, v, { macclone: true, macaddr: '02:AA:BB:CC:DD:EE' }), []);
+	let mv = devs(w.net, w.confs)[0];
+	eq([ mv.macaddr, mv.cortex_auto ], [ '02:aa:bb:cc:dd:ee', undefined ], 'cloned');
+	eq(w.wan.read(w.net('wan2')).macaddr, '02:aa:bb:cc:dd:ee', 'reads as a clone');
+
+	w.wan.save('wan2', Object.assign({}, w.wan.read(w.net('wan2')), { macaddr: '' }), []);
+	mv = devs(w.net, w.confs)[0];
+	eq([ mv.macaddr, mv.cortex_auto ], [ '12:22:33:44:55:66', '1' ], 'random again');
+});
+
+t('a session moved to a VLAN of its own drops the macvlan', () => {
+	const w = session(world([ FIBRE ], MWAN));
+
+	w.wan.save('wan2', Object.assign({}, w.wan.read(w.net('wan2')), { vlan: '100' }), []);
+	eq(w.net('wan2').device, 'pon0.100', 'device');
+	eq(devs(w.net, w.confs).length, 0, 'no device sections');
+});
+
+t('removing a session removes its macvlan and WAN Mode entry', () => {
+	const w = session(world([ FIBRE ], MWAN));
+
+	w.wan.remove('wan2', []);
+	eq([ w.net('wan2'), devs(w.net, w.confs).length ], [ null, 0 ], 'gone');
+	eq(w.confs['cortex-multiwan'].map((s) => s['.name']), [ 'main', 'wan', 'usb' ], 'WAN Mode');
+	eq(w.confs.firewall[0].network, [ 'wan' ], 'wan zone');
+});
+
+t('removing the first session keeps the port for the second', () => {
+	const w = world([ { '.name': 'br', '.type': 'device', name: 'br-lan', ports: [ 'lan2' ] },
+		{ '.name': 'wan', '.type': 'interface', proto: 'dhcp', device: 'lan1' } ], MWAN);
+	const v = Object.assign(w.wan.read(null), { name: 'wan2', port: 'lan1', tagged: false, vlan: '', proto: 'dhcp', v6mode: 'off' });
+
+	w.wan.save(null, v, [ 'lan1', 'lan2' ]);
+	eq(w.net('wan2').device, 'mv-wan2', 'a second DHCP lease gets a macvlan too');
+	w.wan.remove('wan', [ 'lan1', 'lan2' ]);
+	eq(w.net('br').ports, [ 'lan2' ], 'lan1 stays a WAN port');
+});
+
+t('a new session goes behind the highest WAN metric', () => {
+	const w = world([ Object.assign({}, FIBRE, { metric: '10' }), { '.name': 'usb', '.type': 'interface', proto: 'dhcp', device: 'usbwan', metric: '20' } ], MWAN);
+
+	w.confs.firewall[0].network.push('usb');
+	session(w);
+	eq(w.net('wan2').metric, '30', 'metric');
+	w.wan.save('wan2', Object.assign({}, w.wan.read(w.net('wan2')), { user: 'user2' }), []);
+	eq(w.net('wan2').metric, '30', 'an edit keeps it');
+});
+
+t('why a connection is down', () => {
+	const w = session(world([ FIBRE ], MWAN));
+	const err = (n, code) => ({ interface: n, up: false, errors: [ { subsystem: 'pppoe', code } ] });
+
+	eq(w.wan.downWhy({ interface: 'wan2', up: true, errors: [ { code: 'AUTH_TOPEER_FAILED' } ] }), null, 'up');
+	eq(w.wan.downWhy({ interface: 'wan2', up: false }), null, 'no error');
+	eq(w.wan.downWhy(err('wan2', 'AUTH_TOPEER_FAILED'))[1].indexOf('session limit') > 0, true, 'a session: the limit');
+	eq(w.wan.downWhy(err('wan', 'AUTH_TOPEER_FAILED'))[1].indexOf('username and password') > 0, true, 'the first: the login');
+	eq(w.wan.downWhy(err('wan', 'CONNECT_FAILED'))[0], 'No answer', 'no PADO');
+	eq(w.wan.downWhy(err('wan', 'PEER_DEAD'))[0], 'Lost', 'keepalive');
+});
+
+t('PPPoE next to DHCP on one VLAN shares nothing', () => {
+	const w = world([ { '.name': 'wan', '.type': 'interface', proto: 'dhcp', device: 'pon0.10' } ], MWAN);
+	const v = Object.assign(w.wan.read(null), { name: 'wan2', port: 'pon0', tagged: true, vlan: '10', proto: 'pppoe', user: 'u', pass: 'p' });
+
+	w.wan.save(null, v, []);
+	eq(w.net('wan2').device, 'pon0.10', 'device');
+	eq(devs(w.net, w.confs).length, 0, 'no macvlan');
+});
+
+t('a session at 1500 MTU raises the port, the VLAN and its macvlan', () => {
+	const w = session(world([ FIBRE ], MWAN));
+
+	w.wan.save('wan2', Object.assign({}, w.wan.read(w.net('wan2')), { mtu1500: true, mtu: '1500' }), []);
+	const mtu = Object.fromEntries(devs(w.net, w.confs).map((d) => [ d.name, d.mtu ]));
+	eq(mtu, { 'mv-wan2': '1508', pon0: '1508', 'pon0.10': '1508' }, 'mtu');
+	w.wan.remove('wan2', []);
+	eq(devs(w.net, w.confs).length, 0, 'released on removal');
+});
+
+/* the shared lists: wan.js uses cortex/set.js's */
+t('WAN protocols and the wan zone are set.js\'s', () => {
+	const { wan, set } = world([
+		{ '.name': 'wan', '.type': 'interface', proto: 'pppoe', device: 'lan4' },
+		{ '.name': 'wan6', '.type': 'interface', proto: 'dhcpv6', device: '@wan' },
+		{ '.name': 'wg0', '.type': 'interface', proto: 'wireguard' },
+		{ '.name': 'voip', '.type': 'interface', proto: 'static', device: 'lan4.42' },
+		{ '.name': 'lan', '.type': 'interface', proto: 'static', device: 'br-lan' } ], null,
+		[ { '.name': 'z1', '.type': 'zone', name: 'wan', network: [ 'wan', 'wan6', 'wg0', 'voip' ] },
+			{ '.name': 'z2', '.type': 'zone', name: 'lan', network: [ 'lan' ] } ]);
+
+	eq(wan.WAN_PROTO === set.WAN_PROTO, true, 'WAN_PROTO is set.WAN_PROTO');
+	eq(wan.wanZone()['.name'], 'z1', 'wanZone');
+	eq(wan.wans().map((s) => s['.name']), [ 'wan', 'voip' ], 'wans: no companion, no VPN');
+	eq(set.lans().map((s) => s['.name']), [ 'lan' ], 'lans');
+	eq(set.EDITABLE_PROTO.every((p) => set.WAN_PROTO.test(p) && set.PROTO_LABEL[p]), true, 'every editable protocol is an upstream one with a label');
+});
+
+/* set/networks.js and vlanui.js test subnets with data.inCidr()/netOf()
+ * and the DHCP pool with set.dhcpPool()/dhcpOpts(): the same answers as
+ * the mask arithmetic and the 100/150 defaults they had inline */
+t('subnet and DHCP pool helpers answer as the inline code did', () => {
+	const { set, data } = world([]);
+	const oldIn = (ip, cidr) => {
+		const [ a, b ] = cidr.split('/'), m = (0xffffffff << (32 - +b)) >>> 0;
+		return ((set.ip2n(ip) & m) >>> 0) == ((set.ip2n(a) & m) >>> 0);
+	};
+	const oldNet = (ip, bits) => (set.ip2n(ip) & ((0xffffffff << (32 - bits)) >>> 0)) >>> 0;
+	let seed = 7;
+	const rnd = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+
+	for (let i = 0; i < 2000; i++) {
+		const ip = [ 0, 0, 0, 0 ].map(() => rnd(256)).join('.'), bits = 8 + rnd(23);
+		const net = `${set.n2ip(oldNet(ip, bits))}/${bits}`;
+		const other = [ 0, 0, 0, 0 ].map(() => rnd(256)).join('.');
+
+		eq(data.netOf(ip, bits), oldNet(ip, bits), `netOf ${ip}/${bits}`);
+		eq(data.inCidr(other, net), oldIn(other, net), `inCidr ${other} ${net}`);
+		eq(data.inCidr(ip, net), true, `inCidr own ${ip} ${net}`);
+	}
+
+	const net = set.ip2n('192.0.2.0');
+	for (const d of [ {}, { start: '10', limit: '20' }, { start: '', limit: '' } ]) {
+		const p = set.dhcpPool(net, d);
+		eq([ p.first, p.size, p.last ], [ net + (+d.start || 100), +d.limit || 150, net + (+d.start || 100) + (+d.limit || 150) - 1 ], `pool ${JSON.stringify(d)}`);
+	}
+	/* a set '0' is kept, as dnsmasq's init keeps it (limit 0: no pool) */
+	{
+		const p = set.dhcpPool(net, { start: '0', limit: '0' });
+		eq([ p.first, p.size ], [ net, 0 ], 'pool start 0 limit 0');
+	}
+	eq(set.dhcpOpts(net, '192.0.2.50', '192.0.2.59'), { start: '50', limit: '10' }, 'opts');
+	eq(set.dhcpOpts(net, '', ''), { start: '100', limit: '150' }, 'opts empty');
+	eq(set.dhcpPool(net, {}).last, net + 249, 'auto pool ends at .249');
+	eq(set.DHCP_DEFAULTS.leasetime, '12h', 'lease time');
+});
+
+/* PPPoE at 1500 bytes (RFC 4638): the connection's MTU and 1508-byte
+ * frames on its port and VLAN, from wan.PPPOE_MTU / PPPOE_DEV_MTU */
+t('PPPoE 1500 MTU sets and releases the 1508 devices', () => {
+	const { wan, net, uci } = world([ { '.name': 'wan', '.type': 'interface', proto: 'pppoe', device: 'lan4.7', username: 'u', password: 'p' } ]);
+	const devMtu = (d) => uci.sections('network', 'device').filter((x) => x.name == d)[0]?.mtu;
+
+	eq([ wan.PPPOE_MTU, wan.PPPOE_DEV_MTU, +wan.PPPOE_DEV_MTU - +wan.PPPOE_MTU ], [ '1500', '1508', 8 ], 'constants');
+	const v = wan.read(net('wan'));
+
+	eq(v.mtu1500, false, 'off at first');
+	v.mtu1500 = true;
+	wan.save('wan', v, [ 'lan4' ]);
+	eq([ net('wan').mtu, devMtu('lan4'), devMtu('lan4.7') ], [ '1500', '1508', '1508' ], 'set');
+	eq([ wan.read(net('wan')).mtu1500, wan.is1500(net('wan')) ], [ true, true ], 'read back');
+
+	const w = wan.read(net('wan'));
+	w.mtu1500 = false; w.mtu = '';
+	wan.save('wan', w, [ 'lan4' ]);
+	eq([ net('wan').mtu, devMtu('lan4'), devMtu('lan4.7') ], [ undefined, undefined, undefined ], 'released');
+});
+
+t('a larger MTU on the port is kept', () => {
+	const { wan, net, uci } = world([ { '.name': 'wan', '.type': 'interface', proto: 'pppoe', device: 'lan4', mtu: '1500' },
+		{ '.name': 'd4', '.type': 'device', name: 'lan4', mtu: '9000' } ]);
+
+	wan.remove('wan', [ 'lan4' ]);
+	eq(uci.sections('network', 'device')[0]?.mtu, '9000', 'jumbo MTU untouched');
+	eq(net('wan'), null, 'removed');
+});
+
+/* a phone-only connection (g2425g-openwrt#172): the provider's VoIP VLAN */
+const VOICE = { '.name': 'VoIP', '.type': 'interface', proto: 'static', device: 'pon0.42', ipaddr: '198.51.100.7', netmask: '255.255.255.128',
+	gateway: '198.51.100.1', dns: '192.0.2.53' };
+const VMWAN = MWAN.concat([ { '.name': 'VoIP', '.type': 'wan', priority: '3', weight: '50' } ]);
+const tables = (s) => [ s?.ip4table, s?.ip6table ];
+
+t('phone only: its own routing table, out of WAN Mode, and back', () => {
+	const w = world([ FIBRE, VOICE ], VMWAN);
+	const before = JSON.stringify(w.net('VoIP'));
+
+	eq(w.wan.read(w.net('VoIP')).voice, false, 'off at first');
+	w.wan.save('VoIP', w.wan.read(w.net('VoIP')), []);
+	eq([ JSON.stringify(w.net('VoIP')), w.confs['cortex-multiwan'].length ], [ before, 4 ], 'an untouched save changes nothing');
+
+	w.wan.save('VoIP', Object.assign(w.wan.read(w.net('VoIP')), { voice: true }), []);
+	eq(tables(w.net('VoIP')), [ '1042', '1042' ], 'tables: 1000 + VLAN, as cwmp.uc voip_table()');
+	eq([ w.net('VoIP').gateway, w.net('VoIP').dns ], [ '198.51.100.1', '192.0.2.53' ], 'gateway and DNS kept');
+	eq(w.confs['cortex-multiwan'].map((s) => s['.name']), [ 'main', 'wan', 'usb' ], 'out of WAN Mode');
+	eq(tables(w.net('wan')), [ undefined, undefined ], 'the Internet connection untouched');
+	eq(w.wan.read(w.net('VoIP')).voice, true, 'read back');
+
+	w.wan.save('VoIP', Object.assign(w.wan.read(w.net('VoIP')), { voice: false }), []);
+	eq(JSON.stringify(w.net('VoIP')), before, 'off again');
+});
+
+t('phone only: the voice VLAN the firmware set up reads as such and stays as it is', () => {
+	const w = world([ { '.name': 'voip', '.type': 'interface', proto: 'dhcp', device: 'pon0.42', ip4table: '1042', ip6table: '1042', peerdns: '0' } ]);
+	const before = JSON.stringify(w.confs);
+	const r = w.wan.read(w.net('voip'));
+
+	eq([ r.voice, r.dns4auto ], [ true, true ], 'read');
+	w.wan.save('voip', r, []);
+	eq(JSON.stringify(w.confs), before, 'untouched');
+
+	w.wan.save('voip', Object.assign(w.wan.read(w.net('voip')), { voice: false }), []);
+	eq([ ...tables(w.net('voip')), w.net('voip').peerdns ], [ undefined, undefined, undefined ], 'an ordinary DHCP connection');
+});
+
+t('phone only: a new DHCP one with DHCPv6, then PPPoE', () => {
+	const w = world([ FIBRE ], MWAN);
+	const v = Object.assign(w.wan.read(null), { name: 'phone', port: 'pon0', tagged: true, vlan: '42', proto: 'dhcp', voice: true });
+
+	w.wan.save(null, v, []);
+	eq([ ...tables(w.net('phone')), w.net('phone').peerdns ], [ '1042', '1042', '0' ], 'interface');
+	eq([ w.net('phone6').ip6table, w.net('phone6').peerdns ], [ '1042', '0' ], 'IPv6 companion');
+	eq(w.confs['cortex-multiwan'].length, 3, 'not in WAN Mode');
+
+	w.wan.save('phone', Object.assign(w.wan.read(w.net('phone')), { proto: 'pppoe', user: 'u', pass: 'p' }), []);
+	eq([ ...tables(w.net('phone')), w.net('phone').peerdns ], [ undefined, undefined, undefined ], 'PPPoE is never phone only');
+});
+
+t('phone only: a second lease on the Internet VLAN stays out of WAN Mode', () => {
+	const w = world([ { '.name': 'wan', '.type': 'interface', proto: 'dhcp', device: 'pon0.10' } ], MWAN);
+
+	w.wan.save(null, Object.assign(w.wan.read(null), { name: 'phone', port: 'pon0', tagged: true, vlan: '10', proto: 'dhcp', v6mode: 'off', voice: true }), []);
+	eq([ w.net('phone').device, w.net('phone').ip4table ], [ 'mv-phone', '1010' ], 'macvlan and table');
+	eq(w.uci.get('cortex-multiwan', 'phone'), undefined, 'not in WAN Mode');
+});
+
+/* the ACME certificate directory: cortex-wan.uc ACME_DIR (sent in certs)
+ * and the hotplug script that hands a certificate to the web page */
+t('the hotplug script uses cortex-wan.uc ACME_DIR', () => {
+	const ROOT = path.join(__dirname, '../../root');
+	const uc = /const ACME_DIR = '([^']+)';/.exec(fs.readFileSync(path.join(ROOT, 'usr/share/rpcd/ucode/cortex-wan.uc'), 'utf8'));
+	const sh = /^dir=(\S+)$/m.exec(fs.readFileSync(path.join(ROOT, 'etc/hotplug.d/acme/50-cortex-web'), 'utf8'));
+
+	eq([ !!uc, !!sh ], [ true, true ], 'both found');
+	eq(sh[1], uc[1], 'same directory');
+
+	/* wanform.js's fallback crt path (an older router) is cert_paths()'s crt */
+	const fb = /const CERT_CRT_FALLBACK = '([^']+)';/.exec(fs.readFileSync(path.join(RES, 'cortex/wanform.js'), 'utf8'));
+	const crt = /cert_paths = \(d\) => \(\{ crt: `\$\{ACME_DIR\}\/\$\{d\}([^`]+)`/.exec(fs.readFileSync(path.join(ROOT, 'usr/share/rpcd/ucode/cortex-wan.uc'), 'utf8'));
+	eq([ !!fb, !!crt ], [ true, true ], 'fallback and cert_paths found');
+	eq(fb[1], `${uc[1]}/%s${crt[1]}`, 'wanform.js fallback is cert_paths().crt');
+});
+
+/*
+ * cortex/wifiwan.js: WiFi as the Internet connection, on the same
+ * in-memory uci (wireless, dhcp and a lan zone added)
+ */
+const WIFI_RADIOS = [ { '.name': 'radio0', '.type': 'wifi-device', band: '2g' }, { '.name': 'radio1', '.type': 'wifi-device', band: '5g', disabled: '1' } ];
+const WIFI_AP = { '.name': 'default_radio0', '.type': 'wifi-iface', device: 'radio0', mode: 'ap', network: 'lan', ssid: 'Home', encryption: 'sae-mixed', key: 'k'.repeat(12) };
+
+function wworld(o) {
+	o = o || {};
+	const nets = [ { '.name': 'lan', '.type': 'interface', proto: 'static', device: 'br-lan', ipaddr: o.lanIp || '198.51.100.1', netmask: o.lanMask || '255.255.255.128' } ]
+		.concat(o.wan === false ? [] : [ { '.name': 'wan', '.type': 'interface', proto: 'pppoe', device: 'pon0' } ], o.nets || []);
+	const zones = [ { '.name': 'lanzone', '.type': 'zone', name: 'lan', network: [ 'lan' ] },
+		{ '.name': 'wanzone', '.type': 'zone', name: 'wan', network: o.wan === false ? [] : [ 'wan' ] } ].concat(o.fw || []);
+	const w = world(nets, o.mwan || [ { '.name': 'main', '.type': 'main', mode: 'failover' } ], zones);
+
+	w.confs.wireless = WIFI_RADIOS.map((x) => Object.assign({}, x)).concat([ Object.assign({}, WIFI_AP) ], o.wireless || []);
+	w.confs.dhcp = (o.dhcp || []).map((x) => Object.assign({}, x));
+
+	const rpc = { declare: () => () => Promise.resolve([]) };
+	w.ww = new Function('baseclass', 'rpc', 'uci', 'data', 'set', 'wan', 'L', '_', fs.readFileSync(path.join(RES, 'cortex/wifiwan.js'), 'utf8'))(
+		{ extend: (x) => x }, rpc, w.uci, w.data, w.set, w.wan, L, _);
+	w.snapshot = () => JSON.stringify([ 'network', 'firewall', 'wireless', 'cortex-multiwan', 'dhcp' ].map((c) => w.confs[c]));
+	w.sta = () => w.confs.wireless.filter((s) => s.mode == 'sta')[0] || null;
+	return w;
+}
+
+const JOIN = { radio: 'radio0', ssid: 'Upstream', enc: 'sae-mixed', key: 'upstream-pass', bssid: '', v6: true };
+
+t('WiFi uplink: a new one stages the interface, companion, zone and station', () => {
+	const w = wworld();
+
+	w.ww.save(null, JOIN);
+	eq([ w.net('wwan').proto, w.net('wwan').device, w.net('wwan').metric ], [ 'dhcp', undefined, '10' ], 'wwan: DHCP, no device, behind the fibre WAN');
+	eq([ w.net('wwan6').proto, w.net('wwan6').device ], [ 'dhcpv6', '@wwan' ], 'wwan6 on @wwan');
+	eq(w.uci.get('firewall', 'wanzone', 'network'), [ 'wan', 'wwan', 'wwan6' ], 'wan zone');
+	const s = w.sta();
+	eq([ s.device, s.mode, s.network, s.ssid, s.encryption, s.key, s.bssid ], [ 'radio0', 'sta', 'wwan', 'Upstream', 'sae-mixed', 'upstream-pass', undefined ], 'station');
+	eq(w.uci.get('cortex-multiwan', 'wwan')?.['.type'], 'wan', 'joins WAN Mode');
+	eq([ w.ww.isUplink('wwan'), w.ww.isUplink('wan'), w.ww.uplinkRadios() ], [ true, false, [ 'radio0' ] ], 'found');
+	eq(w.wan.wans().map((x) => x['.name']), [ 'wan', 'wwan' ], 'one WAN row (the companion is hidden)');
+	eq(w.ww.read(w.ww.uplink()), { radio: JOIN.radio, ssid: JOIN.ssid, bssid: '', enc: JOIN.enc, key: JOIN.key, v6: true }, 'read back');
+});
+
+t('WiFi uplink: the only WAN gets no metric; a radio that is off is turned on', () => {
+	const w = wworld({ wan: false });
+
+	w.ww.save(null, Object.assign({}, JOIN, { radio: 'radio1' }));
+	eq([ w.net('wwan').metric, w.uci.get('wireless', 'radio1', 'disabled') ], [ undefined, undefined ], 'metric, radio1 on');
+});
+
+t('WiFi uplink: removing it puts everything back', () => {
+	const w = wworld();
+	const before = w.snapshot();
+
+	w.ww.save(null, JOIN);
+	w.ww.remove(w.ww.uplink());
+	eq(w.snapshot(), before, 'network, firewall, wireless, WAN Mode as before');
+});
+
+t('WiFi uplink: an untouched edit changes nothing; edits stay on the section', () => {
+	const w = wworld({ nets: [ { '.name': 'wwan', '.type': 'interface', proto: 'dhcp' } ],
+		wireless: [ { '.name': 'wifinet2', '.type': 'wifi-iface', device: 'radio0', mode: 'sta', network: 'wwan', ssid: 'Old', encryption: 'psk2+ccmp', key: 'old-password' } ] });
+	w.uci.set('firewall', 'wanzone', 'network', [ 'wan', 'wwan' ]);
+	const before = w.snapshot();
+	const u = w.ww.uplink();
+	const v = w.ww.read(u);
+
+	eq([ u.sid, v.enc, v.v6 ], [ 'wifinet2', 'psk2', false ], 'LuCI-made uplink found, no companion');
+	w.ww.save(u, v);
+	eq(w.snapshot(), before, 'nothing changed');
+
+	w.ww.save(u, Object.assign({}, v, { enc: 'none', ssid: 'Cafe', v6: true }));
+	eq([ w.sta()['.name'], w.sta().ssid, w.sta().encryption, w.sta().key ], [ 'wifinet2', 'Cafe', 'none', undefined ], 'open network: no key');
+	eq(w.net('wwan6')?.device, '@wwan', 'IPv6 on');
+	w.ww.save(w.ww.uplink(), Object.assign({}, w.ww.read(w.ww.uplink()), { v6: false }));
+	eq([ w.net('wwan6'), w.uci.get('firewall', 'wanzone', 'network') ], [ null, [ 'wan', 'wwan' ] ], 'IPv6 off drops the companion');
+});
+
+t('WiFi uplink: a station outside the wan zone is not an uplink', () => {
+	const w = wworld({ wireless: [ { '.name': 'mesh', '.type': 'wifi-iface', device: 'radio0', mode: 'sta', network: 'lan', ssid: 'x' } ] });
+
+	eq([ w.ww.uplinks().length, w.ww.uplink() ], [ 0, null ], 'none');
+});
+
+t('WiFi scan: security names, one row per name, strongest first', () => {
+	const { ww } = wworld();
+	const e = (wpa, auth) => ({ enabled: true, wpa, authentication: auth, ciphers: [ 'ccmp' ] });
+
+	eq([ ww.encOf({ enabled: false }), ww.encOf(e([ 2 ], [ 'psk' ])), ww.encOf(e([ 1, 2 ], [ 'psk' ])), ww.encOf(e([ 1 ], [ 'psk' ])),
+		ww.encOf(e([ 2, 3 ], [ 'psk', 'sae' ])), ww.encOf(e([ 3 ], [ 'sae' ])), ww.encOf(e([ 3 ], [ 'owe' ])),
+		ww.encOf(e([ 2 ], [ '802.1x' ])), ww.encOf({ enabled: true, wep: [ 'open' ] }) ],
+	[ 'none', 'psk2', 'psk-mixed', 'psk', 'sae-mixed', 'sae', 'owe', null, null ], 'encOf');
+	eq(ww.ENC_CHOICES.every((x) => x in { 'sae-mixed': 1, sae: 1, psk2: 1, 'psk-mixed': 1, owe: 1, none: 1 }), true, 'choices');
+
+	const l = ww.networks([
+		{ ssid: 'A', bssid: '02:00:00:00:00:01', band: 2, channel: 6, mhz: 2437, signal: -70, encryption: e([ 2 ], [ 'psk' ]) },
+		{ ssid: 'A', bssid: '02:00:00:00:00:02', band: 2, channel: 1, mhz: 2412, signal: -50, encryption: e([ 2 ], [ 'psk' ]) },
+		{ bssid: '02:00:00:00:00:03', channel: 11, mhz: 2462, signal: -40, encryption: { enabled: false } },
+		{ ssid: 'B', bssid: '02:00:00:00:00:04', channel: 100, mhz: 5500, signal: -60, encryption: e([ 3 ], [ 'sae' ]) }
+	]);
+	eq(l.map((x) => [ x.ssid, x.bssid, x.channel, x.band, x.enc, x.aps ]),
+		[ [ 'A', '02:00:00:00:00:02', 1, '2g', 'psk2', 2 ], [ 'B', '02:00:00:00:00:04', 100, '5g', 'sae', 1 ] ], 'networks');
+	eq(ww.networks(null), [], 'no answer');
+});
+
+t('subnet clash: found, a free subnet next to it, the LAN moved with its fixed addresses', () => {
+	const w = wworld({ nets: [ { '.name': 'wwan', '.type': 'interface', proto: 'dhcp' } ],
+		dhcp: [ { '.name': 'h1', '.type': 'host', mac: '02:00:00:00:00:09', ip: '198.51.100.50' }, { '.name': 'h2', '.type': 'host', ip: '203.0.113.9' } ] });
+	w.uci.set('firewall', 'wanzone', 'network', [ 'wan', 'wwan' ]);
+	w.confs.firewall.push({ '.name': 'fwd', '.type': 'redirect', src: 'wan', dest_ip: '198.51.100.60', dest_port: '80' });
+	const live = [ { interface: 'wwan', up: true, 'ipv4-address': [ { address: '198.51.100.23', mask: 25 } ] },
+		{ interface: 'wan', up: true, 'ipv4-address': [ { address: '203.0.113.7', mask: 32 } ] } ];
+	const c = w.ww.clashes(live);
+
+	eq(c, [ { wan: 'wwan', wanNet: '198.51.100.0/25', lan: 'lan', lanNet: '198.51.100.0/25' } ], 'clash');
+	eq(w.ww.clashes([ { interface: 'wwan', 'ipv4-address': [ { address: '203.0.113.23', mask: 24 } ] } ]), [], 'no clash');
+	eq(w.ww.overlaps('198.51.100.0/24', '198.51.100.128/25'), true, 'overlap of a wider net');
+
+	const t2 = w.ww.moveTarget('lan', [ '198.51.100.0/25' ]);
+	eq(t2, { address: '198.51.100.129', netmask: '255.255.255.128', cidr: '198.51.100.128/25', offset: 128 }, 'target');
+	w.ww.stageMove('lan', t2);
+	eq([ w.net('lan').ipaddr, w.net('lan').netmask ], [ '198.51.100.129', '255.255.255.128' ], 'LAN moved');
+	eq([ w.uci.get('dhcp', 'h1', 'ip'), w.uci.get('dhcp', 'h2', 'ip'), w.uci.get('firewall', 'fwd', 'dest_ip') ], [ '198.51.100.178', '203.0.113.9', '198.51.100.188' ], 'fixed addresses and port forwards');
+});
+
+t('subnet clash: the LAN in a.b.c.d/n form keeps that form; a /24 moves to the next /24', () => {
+	const w = wworld({ lanIp: '198.51.100.1/24' });
+	const t2 = w.ww.moveTarget('lan', [ '198.51.100.0/24' ]);
+
+	eq([ t2.address, t2.cidr ], [ '198.51.101.1', '198.51.101.0/24' ], 'next /24');
+	w.ww.stageMove('lan', t2);
+	eq([ w.net('lan').ipaddr, w.net('lan').netmask ], [ '198.51.101.1/24', '255.255.255.128' ], 'cidr form kept, netmask untouched');
+	eq(w.ww.moveTarget('wan', []), null, 'no static address: nothing to move');
+});
+
+/*
+ * cortex/repeater.js: the WiFi repeater (relayd), turned on from a WiFi
+ * uplink that is connected, and undone back to routed or removed
+ */
+function rworld(o) {
+	o = o || {};
+	const w = wworld(Object.assign({ dhcp: [ { '.name': 'lan', '.type': 'dhcp', interface: 'lan', start: '100', limit: '150', ra: 'server', dhcpv6: 'server' },
+		{ '.name': 'wan', '.type': 'dhcp', interface: 'wan', ignore: '1' } ] }, o));
+	const LL = Object.assign({}, L, { hasSystemFeature: (f) => f == 'relayd' && o.relayd !== false });
+
+	w.rp = new Function('baseclass', 'uci', 'data', 'set', 'wan', 'wifiwan', 'L', '_', fs.readFileSync(path.join(RES, 'cortex/repeater.js'), 'utf8'))(
+		{ extend: (x) => x }, w.uci, w.data, w.set, w.wan, w.ww, LL, _);
+	w.dhcp = (sid) => w.confs.dhcp.filter((x) => x['.name'] == sid)[0] || null;
+	w.zone = (sid) => w.uci.get('firewall', sid, 'network');
+	return w;
+}
+/* the uplink connected: the main router gave it 203.0.113.23/24 (the LAN is 198.51.100.0/25) */
+const UP = [ { interface: 'wwan', up: true, 'ipv4-address': [ { address: '203.0.113.23', mask: 24 } ] } ];
+
+t('repeater: relayd missing, not connected or a clashing subnet is refused', () => {
+	const w = rworld({ relayd: false });
+
+	w.ww.save(null, JOIN);
+	eq([ w.rp.available(), w.rp.check(w.ww.uplink(), UP).why ], [ false, 'relayd' ], 'no relayd');
+
+	const x = rworld();
+
+	x.ww.save(null, JOIN);
+	eq(x.rp.check(x.ww.uplink(), []).why, 'down', 'not connected');
+	eq(x.rp.check(x.ww.uplink(), [ { interface: 'wwan', up: true, 'ipv4-address': [ { address: '198.51.100.50', mask: 24 } ] } ]),
+		{ why: 'clash', lan: 'lan', lanAddr: '198.51.100.1', lanNet: '198.51.100.0/25', address: '198.51.100.50', upNet: '198.51.100.0/24', clash: 'lan', v6: true }, 'clash');
+	eq(x.rp.check(x.ww.uplink(), UP),
+		{ why: null, lan: 'lan', lanAddr: '198.51.100.1', lanNet: '198.51.100.0/25', address: '203.0.113.23', upNet: '203.0.113.0/24', clash: null, v6: true }, 'ok');
+});
+
+t('repeater: stage writes the relay bridge, zones, DHCP relay and the extra AP', () => {
+	const w = rworld();
+
+	w.ww.save(null, JOIN);
+	w.rp.stage(w.ww.uplink(), { lan: 'lan', local: '198.51.100.50', ap: true });
+	eq([ w.net('repeater').proto, w.net('repeater').network ], [ 'relay', [ 'lan', 'wwan' ] ], 'relay bridge');
+	eq(w.net('repeater')[w.rp.LOCAL], '198.51.100.50', 'relayd local address (#70)');
+	eq([ w.zone('lanzone'), w.zone('wanzone') ], [ [ 'lan', 'wwan', 'wwan6' ], [ 'wan' ] ], 'wwan and wwan6 in the lan zone');
+	eq(w.uci.get('firewall', 'lanzone', 'forward'), 'ACCEPT', 'lan zone forwards');
+	eq(w.uci.get('cortex-multiwan', 'wwan'), undefined, 'out of WAN Mode');
+	const d = w.dhcp('lan');
+	eq([ d.ignore, d.ra, d.dhcpv6, d.ndp, d.start ], [ '1', 'relay', 'relay', 'relay', '100' ], 'LAN: no DHCP server, IPv6 relayed');
+	const m = w.confs.dhcp.filter((x) => x.interface == 'wwan6')[0];
+	eq([ m.master, m.ra, m.dhcpv6, m.ndp ], [ '1', 'relay', 'relay', 'relay' ], 'wwan6 is the relay master');
+	const ap = w.uci.get('wireless', 'repeater_ap');
+	eq([ ap.device, ap.mode, ap.network, ap.ssid, ap.encryption, ap.key ], [ 'radio0', 'ap', 'lan', 'Upstream', 'sae-mixed', 'upstream-pass' ], 'extra AP');
+	eq(w.ww.uplink(), null, 'no longer a WiFi WAN');
+	eq(w.wan.wans().map((x) => x['.name']), [ 'wan' ], 'not in the WAN list');
+	eq(w.set.lans().map((x) => x['.name']), [ 'lan' ], 'the relay bridge is no local network');
+	const r = w.rp.find();
+	eq([ r.net, r.relay, r.lan, r.radio, r.ours, w.rp.radios(), w.rp.hasAp() ], [ 'wwan', 'repeater', 'lan', 'radio0', true, [ 'radio0' ], true ], 'found');
+	eq(w.rp.parse(w.net('repeater').cortex_saved), { vals: { zone: { forward: null }, lan: { ignore: null, ra: 'server', dhcpv6: 'server', ndp: null, master: null } }, made: { up6: true } }, 'saved');
+});
+
+t('repeater: IPv4 only turns the LAN\'s IPv6 server off and adds no relay master', () => {
+	const w = rworld();
+
+	w.ww.save(null, Object.assign({}, JOIN, { v6: false }));
+	w.rp.stage(w.ww.uplink(), { lan: 'lan' });
+	const d = w.dhcp('lan');
+	eq([ d.ignore, d.ra, d.dhcpv6, d.ndp ], [ '1', 'disabled', 'disabled', 'disabled' ], 'LAN');
+	eq([ w.confs.dhcp.length, w.zone('lanzone'), w.rp.hasAp() ], [ 2, [ 'lan', 'wwan' ], false ], 'no master, no AP');
+});
+
+t('repeater: back to routed restores the LAN and the WiFi WAN', () => {
+	const w = rworld({ fw: [] });
+
+	w.ww.save(null, JOIN);
+	w.uci.set('firewall', 'lanzone', 'forward', 'REJECT');
+	const routed = w.snapshot();
+	w.rp.stage(w.ww.uplink(), { lan: 'lan', ap: true });
+	w.rp.unstage(w.rp.find(), true);
+	eq(w.rp.find(), null, 'no repeater');
+	eq(w.snapshot(), routed, 'as it was while routed');
+});
+
+t('repeater: removing it puts everything back as before the WiFi connection', () => {
+	const w = rworld();
+	const before = w.snapshot();
+
+	w.ww.save(null, JOIN);
+	w.rp.stage(w.ww.uplink(), { lan: 'lan', ap: true });
+	w.rp.unstage(w.rp.find(), false);
+	eq(w.snapshot(), before, 'network, firewall, wireless, dhcp, WAN Mode as before');
+});
+
+t('repeater: one set up in LuCI (no saved values) gets the LAN DHCP server back', () => {
+	const w = rworld({ nets: [ { '.name': 'wwan', '.type': 'interface', proto: 'dhcp' }, { '.name': 'stabridge', '.type': 'interface', proto: 'relay', network: [ 'lan', 'wwan' ] } ],
+		wireless: [ { '.name': 'wifinet2', '.type': 'wifi-iface', device: 'radio0', mode: 'sta', network: 'wwan', ssid: 'Old', encryption: 'psk2', key: 'old-password' } ] });
+	w.uci.set('dhcp', 'lan', 'ignore', '1');
+	w.uci.set('firewall', 'lanzone', 'network', [ 'lan', 'wwan' ]);
+	const r = w.rp.find();
+
+	eq([ r.sid, r.relay, r.lan, r.ours ], [ 'wifinet2', 'stabridge', 'lan', false ], 'found');
+	w.rp.unstage(r, true);
+	eq([ w.dhcp('lan').ignore, w.dhcp('lan').ra, w.net('stabridge'), w.zone('lanzone'), w.zone('wanzone') ], [ undefined, 'server', null, [ 'lan' ], [ 'wan', 'wwan' ] ], 'routed again');
+	eq(w.ww.uplink()?.sid, 'wifinet2', 'a WiFi WAN again');
+});
+
+t('repeater: the station counts as the LAN in the dashboard, not as a WAN', () => {
+	const { data } = rworld();
+	const radio = { name: 'radio0', band: '2.4 GHz', bandId: '2g', ifaces: [] };
+	const sta = { radio, section: 'wifinet2', ifname: 'phy0-sta0', ssid: 'Upstream', mode: 'sta', sta: true, network: 'wwan', up: true, clients: [] };
+	const snap = data.build({ board: {}, info: {}, devices: {}, radios: [ radio ], wifaces: [ sta ], hints: { '02:00:00:00:00:05': { ipaddrs: [ '203.0.113.40' ] } },
+		leases: {}, ports: [], fdb: {}, nlbw: null, ident: null,
+		netcfg: { wwan: { '.type': 'interface', proto: 'dhcp' }, lan: { '.type': 'interface', proto: 'static' }, repeater: { '.name': 'repeater', '.type': 'interface', proto: 'relay', network: [ 'lan', 'wwan' ] } },
+		ifaces: [ { interface: 'lan', up: true, device: 'br-lan', l3_device: 'br-lan', 'ipv4-address': [ { address: '198.51.100.1', mask: 25 } ], route: [] },
+			{ interface: 'wwan', up: true, device: 'phy0-sta0', l3_device: 'phy0-sta0', 'ipv4-address': [ { address: '203.0.113.23', mask: 24 } ],
+				route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1' } ] } ] });
+
+	eq([ snap.uplink?.kind, snap.uplink?.wifi?.ssid, snap.wans.length ], [ 'repeater', 'Upstream', 0 ], 'repeater uplink, no WAN');
+	eq(snap.clients.map((c) => c.mac), [ '02:00:00:00:00:05' ], 'a device on the extended network is a client');
+	eq(data.relayed([ { '.name': 'b', '.type': 'interface', proto: 'relay', network: 'lan wwan' } ]), { lan: 'b', wwan: 'b' }, 'relayed()');
+});
+
+/* ------------------------------------------------------- Bridge mode */
+
+/* a fibre box: PPPoE on pon0.100, wan6 on @wan, the provider's VoIP on
+   pon0.200, LAN 1-4 in br-lan, WAN Mode on (documentation values only) */
+function bworld(o) {
+	o = o || {};
+	const nets = [ { '.name': 'lan', '.type': 'interface', proto: 'static', device: o.lanDev || 'br-lan', ipaddr: '198.51.100.1', netmask: '255.255.255.128' },
+		{ '.name': 'brlan', '.type': 'device', type: 'bridge', name: 'br-lan', ports: [ 'lan1', 'lan2', 'lan3', 'lan4' ] },
+		{ '.name': 'wan', '.type': 'interface', proto: 'pppoe', device: 'pon0.100', username: 'u@example.net', password: 'doc-only-pass', ipv6: 'auto', g2425g_isp_device: 'pon0.100' },
+		{ '.name': 'wan6', '.type': 'interface', proto: 'dhcpv6', device: '@wan' },
+		{ '.name': 'voip', '.type': 'interface', proto: 'dhcp', device: 'pon0.200', ip4table: '1200' } ].concat(o.nets || []);
+	const zones = [ { '.name': 'lanzone', '.type': 'zone', name: 'lan', network: [ 'lan' ] },
+		{ '.name': 'wanzone', '.type': 'zone', name: 'wan', network: [ 'wan', 'wan6', 'voip' ] } ];
+	const w = world(nets, o.mwan || [ { '.name': 'main', '.type': 'main', mode: 'failover' }, { '.name': 'wan', '.type': 'wan', priority: '1', weight: '50' } ], zones);
+
+	w.br = new Function('baseclass', 'uci', 'data', 'set', 'wan', 'L', '_', fs.readFileSync(path.join(RES, 'cortex/bridge.js'), 'utf8'))(
+		{ extend: (x) => x }, w.uci, w.data, w.set, w.wan, L, _);
+	/* every config, keys sorted, so a round trip compares equal */
+	const canon = (x) => Array.isArray(x) ? x.map(canon) : x && typeof x == 'object' ? Object.keys(x).sort().reduce((a, k) => (a[k] = canon(x[k]), a), {}) : x;
+	w.snapshot = () => JSON.stringify(canon([ 'network', 'firewall', 'cortex-multiwan' ].map((c) => w.confs[c])));
+	w.dev = (name) => w.confs.network.filter((x) => x['.type'] == 'device' && x.name == name)[0] || null;
+	return w;
+}
+
+t('bridge: the fibre WAN is the candidate, LAN ports and refusals', () => {
+	const w = bworld();
+	const c = w.br.candidate();
+
+	eq([ c.n, c.dev, c.port, c.vid ], [ 'wan', 'pon0.100', 'pon0', '100' ], 'candidate');
+	eq(w.br.lanPorts(), [ 'lan1', 'lan2', 'lan3', 'lan4' ], 'LAN ports');
+	eq([ w.br.check(c, 'lan4'), w.br.check(c, 'lan9'), w.br.check(null, 'lan4') ], [ null, 'noport', 'nofibre' ], 'check');
+	eq(w.br.find(), null, 'not bridged');
+
+	const x = bworld({ nets: [ { '.name': 'mv', '.type': 'device', type: 'macvlan', name: 'mv-wan2', ifname: 'pon0.100', macaddr: '02:00:00:00:00:02' },
+		{ '.name': 'wan2', '.type': 'interface', proto: 'pppoe', device: 'mv-wan2' } ] });
+	x.uci.set('firewall', 'wanzone', 'network', [ 'wan', 'wan6', 'voip', 'wan2' ]);
+	eq(x.br.check(x.br.candidate(), 'lan4'), 'shared', 'a second session on the VLAN is refused');
+	eq(bworld({ nets: [] }).br.candidate()?.n, 'wan', 'only fibre WANs');
+});
+
+t('bridge: stage writes the bridge, keeps the login and saves what it replaces', () => {
+	const w = bworld();
+
+	w.br.stage(w.br.candidate(), { lan: 'lan4', vid: '100', voip: true });
+	const wn = w.net('wan');
+	const d = w.dev('br-wan');
+
+	eq([ wn.proto, wn.device, wn.username, wn.password, wn.ipv6 ], [ 'none', 'br-wan', 'u@example.net', 'doc-only-pass', 'auto' ], 'network.wan: proto none on the bridge, login kept');
+	eq([ d.type, d.ports, d.ipv6 ], [ 'bridge', [ 'lan4', 'pon0.100' ], '0' ], 'bridge device');
+	eq(w.uci.get('network', 'brlan', 'ports'), [ 'lan1', 'lan2', 'lan3' ], 'LAN 4 left the LAN bridge');
+	eq([ w.net('wan6').disabled, w.net('voip').disabled ], [ '1', undefined ], 'wan6 off, VoIP kept');
+	eq(w.uci.get('cortex-multiwan', 'wan'), undefined, 'out of WAN Mode');
+	eq(w.uci.get('firewall', 'wanzone', 'network'), [ 'wan', 'wan6', 'voip' ], 'firewall unchanged');
+	eq(JSON.stringify(d.cortex_saved).indexOf('doc-only-pass') < 0 && JSON.stringify(d.cortex_saved).indexOf('u@example.net') < 0, true, 'no login in the saved list');
+
+	const b = w.br.find();
+
+	eq([ b.iface, b.device, b.lan, b.pon, b.vid, b.ours ], [ 'wan', 'br-wan', [ 'lan4' ], 'pon0.100', '100', true ], 'find()');
+	eq(w.data.bridgeText(b), 'LAN 4 ↔ Fibre (VLAN 100)', 'bridgeText');
+	eq(w.wan.wans().map((x) => x['.name']), [ 'voip' ], 'the bridged WAN is out of the WAN lists');
+});
+
+t('bridge: undo restores every option exactly', () => {
+	const w = bworld();
+	const before = w.snapshot();
+
+	w.br.stage(w.br.candidate(), { lan: 'lan4', vid: '100', voip: true });
+	w.br.unstage(w.br.find());
+	eq(w.snapshot(), before, 'round trip');
+
+	const x = bworld();
+	const b4 = x.snapshot();
+
+	x.br.stage(x.br.candidate(), { lan: 'lan2', vid: null, voip: false });
+	eq([ x.dev('br-wan').ports, x.net('voip').disabled, x.uci.get('network', 'brlan', 'ports') ], [ [ 'lan2', 'pon0' ], '1', [ 'lan1', 'lan3', 'lan4' ] ],
+		'every VLAN (pon0), VoIP off, LAN 2 out');
+	x.br.unstage(x.br.find());
+	eq(x.snapshot(), b4, 'round trip with VoIP off');
+});
+
+t('bridge: undo with VLAN filtering gives the port its VLAN profile back', () => {
+	const w = bworld({ lanDev: 'br-lan.1', nets: [
+		{ '.name': 'bv1', '.type': 'bridge-vlan', device: 'br-lan', vlan: '1', ports: [ 'lan1:u*', 'lan2:u*', 'lan3:u*', 'lan4:u*' ] },
+		{ '.name': 'bv20', '.type': 'bridge-vlan', device: 'br-lan', vlan: '20', ports: [ 'lan4:t' ] },
+		{ '.name': 'iot', '.type': 'interface', proto: 'static', device: 'br-lan.20', ipaddr: '198.51.100.129', netmask: '255.255.255.128' } ] });
+	const before = w.snapshot();
+
+	w.br.stage(w.br.candidate(), { lan: 'lan4', vid: '100' });
+	eq([ w.uci.get('network', 'bv1', 'ports'), w.uci.get('network', 'bv20', 'ports') || [] ].map((l) => L.toArray(l).filter((p) => /^lan4/.test(p))), [ [], [] ], 'LAN 4 left every bridge VLAN');
+	w.br.unstage(w.br.find());
+	eq([ L.toArray(w.uci.get('network', 'bv1', 'ports')), L.toArray(w.uci.get('network', 'bv20', 'ports')) ],
+		[ [ 'lan1:u*', 'lan2:u*', 'lan3:u*', 'lan4:u*' ], [ 'lan4:t' ] ], 'VLAN profile back');
+	eq(w.uci.get('network', 'brlan', 'ports'), [ 'lan1', 'lan2', 'lan3', 'lan4' ], 'port order back');
+	void before;
+});
+
+t('bridge: one set up elsewhere goes back to PPPoE on the fibre VLAN', () => {
+	const w = bworld({ nets: [ { '.name': 'brx', '.type': 'device', type: 'bridge', name: 'br-x', ports: [ 'lan4', 'pon0.100' ] } ] });
+
+	w.uci.set('network', 'wan', 'proto', 'none');
+	w.uci.set('network', 'wan', 'device', 'br-x');
+	w.uci.set('network', 'brlan', 'ports', [ 'lan1', 'lan2', 'lan3' ]);
+	const b = w.br.find();
+
+	eq([ b.ours, b.device ], [ false, 'br-x' ], 'found, not ours');
+	w.br.unstage(b);
+	eq([ w.net('wan').proto, w.net('wan').device, w.dev('br-x'), w.uci.get('network', 'brlan', 'ports') ],
+		[ 'pppoe', 'pon0.100', null, [ 'lan1', 'lan2', 'lan3', 'lan4' ] ], 'PPPoE again, LAN 4 back');
+});
+
+t('bridge: the dashboard shows the bridge, not a WAN', () => {
+	const { data } = bworld();
+	const netcfg = { lan: { '.name': 'lan', '.type': 'interface', proto: 'static', device: 'br-lan' },
+		wan: { '.name': 'wan', '.type': 'interface', proto: 'none', device: 'br-wan' },
+		cfg0a: { '.name': 'cfg0a', '.type': 'device', type: 'bridge', name: 'br-wan', ports: [ 'lan4', 'pon0.100' ] } };
+	const snap = data.build({ board: {}, info: {}, devices: {}, radios: [], wifaces: [], hints: {}, leases: {}, ports: [], fdb: {}, nlbw: null, ident: null, netcfg,
+		ifaces: [ { interface: 'lan', up: true, device: 'br-lan', l3_device: 'br-lan', 'ipv4-address': [ { address: '198.51.100.1', mask: 25 } ], route: [] },
+			{ interface: 'wan', up: true, device: 'br-wan', l3_device: 'br-wan', route: [] } ] });
+
+	eq([ snap.wans.length, snap.uplink, snap.bridge?.iface, snap.bridge?.up, snap.bridge?.vid ], [ 0, null, 'wan', true, '100' ], 'snapshot');
+	eq(data.bridgeText({ lan: [ 'lan2' ], vid: null }), 'LAN 2 ↔ Fibre (all VLANs)', 'every VLAN');
+	eq(data.bridgedWan({ wan: netcfg.wan, x: Object.assign({}, netcfg.cfg0a, { ports: [ 'lan4', 'eth1' ] }) }), null, 'a bridge without the fibre is no Bridge mode');
+});
+
+/* the firmware's rule (g2425g.voice wan_bridge(), the one home) against
+   data.js bridgeOf(): G2425G_FW names a g2425g-openwrt checkout, UCODE
+   (and UCODE_HOST) the host ucode */
+const BR_CASES = [
+	{ w: { proto: 'none', device: 'br-wan' }, devs: [ { '.type': 'device', type: 'bridge', name: 'br-wan', ports: [ 'lan4', 'pon0.100' ] } ] },
+	{ w: { proto: 'none', device: 'br-wan' }, devs: { a: { type: 'bridge', name: 'br-wan', ports: 'pon0 lan4' } } },
+	{ w: { proto: 'pppoe', device: 'br-wan' }, devs: [ { type: 'bridge', name: 'br-wan', ports: [ 'lan4' ] } ] },
+	{ w: { proto: 'none', device: 'br-wan' }, devs: [ { type: '8021q', name: 'br-wan' } ] },
+	{ w: { proto: 'none', device: 'br-wan' }, devs: [ { '.type': 'interface', type: 'bridge', name: 'br-wan' } ] },
+	{ w: { proto: 'none', device: 'pon0.100' }, devs: [] },
+	{ w: { proto: 'none', device: '' }, devs: [ { type: 'bridge', name: '' } ] },
+	{ w: null, devs: [] }
+];
+
+t('bridge: bridgeOf() is the firmware\'s wan_bridge()', () => {
+	const { data } = bworld();
+	const ui = BR_CASES.map((c) => { const b = data.bridgeOf(c.w, c.devs); return b ? { device: b.device, ports: b.ports } : null; });
+	const fw = process.env.G2425G_FW;
+	const ucode = process.env.UCODE;
+
+	eq(ui.map((x) => !!x), [ true, true, false, false, false, false, false, false ], 'the UI copy');
+	if (!fw || !ucode || !fs.existsSync(path.join(fw, 'packages/g2425g-voice/files/voice.uc'))) {
+		console.log('skip bridge: firmware cross-check (set G2425G_FW and UCODE)');
+		return;
+	}
+
+	const cp = require('child_process');
+	const tmp = fs.mkdtempSync(path.join(process.env.TMPDIR || require('os').tmpdir(), 'brx-'));
+
+	try {
+		fs.mkdirSync(path.join(tmp, 'g2425g'));
+		fs.symlinkSync(path.join(fw, 'packages/g2425g-voice/files/voice.uc'), path.join(tmp, 'g2425g/voice.uc'));
+		fs.writeFileSync(path.join(tmp, 'cases.json'), JSON.stringify(BR_CASES));
+		fs.writeFileSync(path.join(tmp, 'x.uc'), "import * as voice from 'g2425g.voice';\nimport { readfile } from 'fs';\n" +
+			"print(sprintf('%J', map(json(readfile(ARGV[0])), (c) => voice.wan_bridge(c.w, c.devs))));\n");
+		const lib = path.join(process.env.UCODE_HOST || path.dirname(path.dirname(ucode)), 'lib/ucode');
+		const out = cp.execFileSync(ucode, [ '-L', lib, '-L', tmp, path.join(tmp, 'x.uc'), path.join(tmp, 'cases.json') ], { encoding: 'utf8' });
+
+		eq(ui, JSON.parse(out), 'the same answers as the firmware');
+	}
+	finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+/* JioFiber (set.jioFiber()): everything from the replaced box's label MAC */
+t('JioFiber: identity and connection from the label MAC', () => {
+	const { set } = world([]);
+
+	eq(set.jioFiber('not a mac'), null, 'not a MAC');
+	const j = set.jioFiber(' 02:00:5E:10:20:3A ');
+
+	eq(j.id, { serial: 'SCOM5E10203A', oui: '02005E', hwver: '0001' }, 'identity');
+	eq(j.wan, { proto: 'dhcp', tagged: true, vlan: '1015', macaddr: '02:00:5e:10:20:3a', hostname: '*',
+		vendorid: '02:00:5E:10:20:3A', clientid: '0102005e10203a', v6after4: true }, 'connection');
+});
+
+t('JioFiber: saved on the fibre, IPv6 after IPv4, read back as JioFiber', () => {
+	const { wan, set, net, confs } = world([ { '.name': 'wan', '.type': 'interface', proto: 'pppoe', device: 'pon0.100', username: 'u', password: 'p', ipv6: 'auto' } ]);
+	const j = set.jioFiber('02:00:5e:10:20:3a');
+
+	wan.save('wan', Object.assign({ port: 'pon0', dnsmode: 'auto', dns: '', v6: true, mtu: '', name: 'wan' }, j.wan), [ 'lan1' ]);
+	const w = net('wan');
+
+	eq([ w.proto, w.device, w.hostname, w.vendorid, w.clientid, w.username ], [ 'dhcp', 'pon0.1015', '*', '02:00:5E:10:20:3A', '0102005e10203a', undefined ], 'interface');
+	eq(confs.network.filter((s) => s.name == 'pon0.1015').map((s) => [ s.type, s.ifname, s.vid, s.macaddr ]), [ [ '8021q', 'pon0', '1015', '02:00:5e:10:20:3a' ] ], 'VLAN device with the MAC');
+	eq([ net('wan6')?.proto, net('wan6')?.device ], [ 'dhcpv6', '@wan' ], 'DHCPv6 after IPv4');
+	eq(set.jioMac({ serial: 'scom5e10203a' }, wan.read(w)), '02:00:5e:10:20:3a', 'recognised');
+	eq(set.jioMac({ serial: 'ALCL00000001' }, wan.read(w)), null, 'another serial: not JioFiber');
+});
+
+/* set/networks.js on this uci: the LAN editor's fields (key -> its first
+ * value and options), and save() with those values and changes */
+function lanPage(dhcp) {
+	const w = world([ { '.name': 'lan', '.type': 'interface', proto: 'static', device: 'br-lan', ipaddr: '192.0.2.254', netmask: '255.255.255.0' } ], null,
+		[ { '.name': 'z1', '.type': 'zone', name: 'lan', network: [ 'lan' ] } ]);
+
+	w.confs.dhcp = [ Object.assign({ '.name': 'lan', '.type': 'dhcp', interface: 'lan', start: '100', limit: '150', leasetime: '12h' }, dhcp) ];
+	w.confs.system = [];
+
+	const fields = {};
+	const vals = (ch) => Object.assign(Object.fromEntries(Object.entries(fields).map(([ k, x ]) => [ k, x.v ])), ch);
+	const field = (key, v, o) => { const r = { v, o: o || {}, get: () => r.v, set: (x) => { r.v = x; } }; if (key) fields[key] = r; return r; };
+	let changed = () => {};
+	const set = Object.assign({}, w.set, { Form: function() {
+		Object.assign(this, { node: { addEventListener: (ev, fn) => { const was = changed; changed = () => { was(); fn(); }; } }, text: () => {}, head: () => {}, fold: () => {}, values: () => vals(),
+			input: (k, label, v, o) => field(k, v, o), check: (k, label, v, text, o) => field(k, v, o),
+			radios: (k, label, v, items, o) => field(k, v, o), select: (k, label, v, items, o) => field(k, v, o) });
+	} });
+	const page = new Function('view', 'dom', 'uci', 'set', 'repeater', 'data', 'vlan', 'vui', 'cui', 'L', '_', 'E', 'location',
+		fs.readFileSync(path.join(RES, 'view/cortex/set/networks.js'), 'utf8'))(
+		{ extend: (o) => o }, { content: () => {} }, w.uci, set, { available: () => false }, w.data, { model: () => null, LAN_BRIDGE: 'br-lan' },
+		{ io: {}, remote: () => '' }, { drawer: () => {} }, Object.assign({ url: (x) => x }, L), _, () => ({}), { hostname: '', hash: '', pathname: '' });
+
+	page.live = {};
+	page.edit(w.net('lan'));
+
+	return { fields, type: (k, x) => { fields[k].v = x; changed(); }, vals, opts: () => w.confs.dhcp[0].dhcp_option, dhcp: () => w.confs.dhcp[0], save: (ch) => page.save('lan', vals(ch)),
+		bad: (ch) => { const v = vals(ch); return fields.gw.o.validate(v.gw, v); }, shown: (ch) => fields.gw.o.show(vals(ch)) };
+}
+
+t('Default Gateway: read from DHCP option 3', () => {
+	const read = (o) => { const { fields } = lanPage({ dhcp_option: o }); return [ fields.gwmode.v, fields.gw.v ]; };
+
+	eq(read(undefined), [ 'auto', '' ], 'none');
+	eq(read([ '6,192.0.2.53' ]), [ 'auto', '' ], 'another option');
+	eq(read('3,192.0.2.1'), [ 'manual', '192.0.2.1' ], 'a plain string');
+	eq(read([ 'option:router,192.0.2.1' ]), [ 'manual', '192.0.2.1' ], 'by name');
+});
+
+t('Default Gateway: an untouched save keeps every option as it was', () => {
+	for (const o of [ undefined, '3,192.0.2.1', [ 'option:router,192.0.2.1', '6,192.0.2.53', '42,192.0.2.9' ], [ '3' ], [ '3,192.0.2.1,192.0.2.2' ] ]) {
+		const p = lanPage({ dhcp_option: o });
+
+		p.save();
+		eq(p.opts(), o, `untouched ${JSON.stringify(o)}`);
+	}
+});
+
+t('Default Gateway: set, changed and back to Auto, other options kept', () => {
+	const save = (o, ch) => { const p = lanPage({ dhcp_option: o }); p.save(ch); return L.toArray(p.opts()); };
+
+	eq(save(undefined, { gwmode: 'manual', gw: '192.0.2.1' }), [ '3,192.0.2.1' ], 'set');
+	eq(save([ '42,192.0.2.9', 'option:router,192.0.2.1' ], { gw: '192.0.2.2' }), [ '42,192.0.2.9', '3,192.0.2.2' ], 'changed');
+	eq(save([ '3', '6,192.0.2.53' ], { gwmode: 'manual', gw: '192.0.2.1' }), [ '6,192.0.2.53', '3,192.0.2.1' ], 'a bare 3 (send none) is replaced');
+	eq(save([ '3,192.0.2.1', '6,192.0.2.53' ], { gwmode: 'auto' }), [ '6,192.0.2.53' ], 'back to Auto');
+	eq(save([ '3,192.0.2.1' ], { gwmode: 'auto' }), [], 'back to Auto, the only option');
+	eq(save([ '33,192.0.2.7' ], { gwmode: 'manual', gw: '192.0.2.1' }), [ '33,192.0.2.7', '3,192.0.2.1' ], 'option 33 is not option 3');
+});
+
+t('Default Gateway: only an address inside the subnet', () => {
+	const p = lanPage({});
+	const bad = (gw, ch) => p.bad(Object.assign({ gwmode: 'manual', gw }, ch));
+
+	eq(bad('192.0.2.1'), null, 'inside');
+	eq([ bad(''), bad('router'), bad('198.51.100.1') ].every(Boolean), true, 'empty, a name, outside');
+	eq([ p.shown({ gwmode: 'auto' }), p.shown({ gwmode: 'manual' }), p.shown({ gwmode: 'manual', dhcp: 'none' }) ], [ false, true, false ], 'shown');
+
+	const q = lanPage({ dhcp_option: [ '3,198.51.100.1' ] });
+	eq(q.bad(), null, 'an entry left as it was passes');
+	eq(!!q.bad({ cidr: '203.0.113.1/24' }), true, 'but not on a new subnet');
+});
+
+t('a changed subnet takes the DHCP range along', () => {
+	const p = lanPage({});
+	const range = () => [ p.fields.start.v, p.fields.end.v ];
+
+	for (const x of [ '203.0.113.', '203.0.113.254', '203.0.113.254/', '203.0.113.254/2' ]) { p.type('cidr', x); eq(range(), [ '192.0.2.100', '192.0.2.249' ], `typing ${x}`); }
+	p.type('cidr', '203.0.113.254/24');
+	eq(range(), [ '203.0.113.100', '203.0.113.249' ], 'same places');
+	eq([ 'start', 'end' ].map((k) => p.fields[k].o.validate(p.fields[k].v, p.vals())), [ null, null ], 'valid');
+	p.save();
+	eq([ p.dhcp().start, p.dhcp().limit ], [ '100', '150' ], 'the same offsets');
+	p.type('cidr', '203.0.113.1/25');
+	eq(range(), [ '203.0.113.100', '203.0.113.126' ], 'a smaller subnet cuts the end');
+
+	const q = lanPage({});
+	q.type('start', '192.0.2.50'); q.type('cidr', '198.51.100.1/24');
+	eq([ q.fields.start.v, q.fields.end.v ], [ '198.51.100.50', '198.51.100.249' ], 'a typed address moves too');
+	q.type('start', ''); q.type('cidr', '192.0.2.1/24');
+	eq([ q.fields.start.v, q.fields.end.v ], [ '', '192.0.2.249' ], 'auto stays auto');
+});
+
+console.log(`${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

@@ -1,0 +1,30 @@
+# Try a branch of this repository: build the Nokia G-2425G's full image from
+# it, with every check, and publish nothing. For kernel, OpenWrt and feed
+# bumps, which the host tests cannot judge. By hand, about an hour:
+#   gh workflow run image.yml --ref <branch>
+# A change that needs a new device/ too: add -f child_ref=<branch of the
+# Nokia's repository>
+name: image
+
+on:
+  workflow_dispatch:
+    inputs:
+      child_ref:
+        description: "Branch of the Nokia's repository"
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nokia:
+    uses: ./.github/workflows/build-image.yml
+    with:
+      child: dtechterminal/g2425g-openwrt
+      child_ref: ${{ inputs.child_ref }}
+      parent_ref: ${{ github.sha }}

@@ -1,0 +1,21 @@
+luci-theme-cortex
+=================
+
+ABSNet custom branding assets (brand-logo.svg, brand-logo-dark.svg, logo.svg,
+favicon.svg and favicon.ico) replace the upstream Nokia wordmark and site icon
+in this ABSNet build.
+
+OpenWrt logo (c) OpenWrt project, CC BY-SA 4.0, source:
+https://commons.wikimedia.org/wiki/File:OpenWrt_Logo.svg
+htdocs/luci-static/cortex/openwrt-logo.svg is that file with the Inkscape
+metadata removed and coordinates rounded; its navy is a CSS variable so the
+login page can show the "White & Blue" colourway from OpenWrt's logo usage
+guidelines. It is not covered by this package's Apache-2.0 licence.
+
+Logo order: an uploaded logo in /www/luci-static/cortex-custom/logo.svg or
+logo.png (Settings > System > Appearance), then the shipped ABSNet wordmark
+(brand-logo.svg / brand-logo-dark.svg), then the built-in glyph. The favicon
+is favicon.svg (with favicon.ico fallback) unless
+/www/luci-static/cortex-custom/favicon.svg exists.
+
+Inter (OFL) and Lucide icons (ISC): see LICENSE.
