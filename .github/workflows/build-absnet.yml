@@ -41,7 +41,7 @@ jobs:
           sudo docker image prune --all --force >/dev/null 2>&1 || true
           df -h /
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -86,7 +86,7 @@ jobs:
 
       - name: Restore downloads cache
         id: dl
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: openwrt/dl
           key: ${{ steps.keys.outputs.dl_key }}
@@ -96,7 +96,7 @@ jobs:
 
       - name: Restore host tools and toolchain cache
         id: tc
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             openwrt/staging_dir/host
@@ -104,7 +104,7 @@ jobs:
           key: ${{ steps.keys.outputs.tc_key }}
 
       - name: Restore ccache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: openwrt/.ccache
           key: ccache-${{ steps.keys.outputs.tc }}-${{ github.run_id }}
@@ -123,14 +123,14 @@ jobs:
 
       - name: Save downloads cache
         if: always() && steps.dl.outputs.cache-hit != 'true' && steps.keys.outputs.dl_key != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: openwrt/dl
           key: ${{ steps.keys.outputs.dl_key }}
 
       - name: Save host tools and toolchain cache
         if: steps.tc.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             openwrt/staging_dir/host
@@ -142,7 +142,7 @@ jobs:
 
       - name: Save ccache
         if: always() && steps.keys.outputs.tc != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: openwrt/.ccache
           key: ccache-${{ steps.keys.outputs.tc }}-${{ github.run_id }}
@@ -151,7 +151,7 @@ jobs:
         run: DTTOS-wrt-main/ci/build.sh bundle
 
       - name: Upload firmware artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: absnet-firmware-${{ github.run_id }}
           path: dist/
@@ -173,7 +173,7 @@ jobs:
 
       - name: Upload build logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: logs-${{ github.run_id }}
           path: openwrt/logs/
