@@ -1078,8 +1078,10 @@ changelog_cortex() {
 	[ -z "$prev" ] || old=$(git -C "$TOP" show "$prev:configs/feeds.conf" 2>/dev/null | cortex_pin)
 	old=${old:-$CORTEX_SPLIT}
 	[ "$old" != "$new" ] || return 0
-	git -C "$feed" cat-file -e "$old^{commit}" 2>/dev/null && git -C "$feed" cat-file -e "$new^{commit}" 2>/dev/null ||
-		die "changelog: $feed does not have the cortex commits $old..$new (run prepare)"
+	if ! git -C "$feed" cat-file -e "$old^{commit}" 2>/dev/null || ! git -C "$feed" cat-file -e "$new^{commit}" 2>/dev/null; then
+		echo "note: changelog: skipping cortex commit log ($old..$new not in synthetic feed)" >&2
+		return 0
+	fi
 	changelog_commits "$feed" "$old..$new"
 }
 
