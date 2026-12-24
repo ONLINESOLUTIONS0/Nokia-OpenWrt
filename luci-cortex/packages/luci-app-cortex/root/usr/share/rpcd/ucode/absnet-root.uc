@@ -1851,12 +1851,18 @@ const methods = {
 					}
 				} catch (e) {}
 			}
-			if (!length(auth_url)) {
-				const log_txt = readfile('/tmp/absnet-ts.log') ?? '';
-				const m = match(log_txt, /(https:\/\/login\.tailscale\.com\/[^ \t\r\n]+)/);
-				if (m) auth_url = m[1];
+			let last_log = '';
+			const log_txt = readfile('/tmp/absnet-ts.log') ?? '';
+			if (length(log_txt)) {
+				const lns = filter(split(log_txt, '\n'), (l) => length(trim(l)) > 0);
+				if (length(lns))
+					last_log = join('\n', length(lns) > 6 ? slice(lns, length(lns) - 6) : lns);
+				if (!length(auth_url)) {
+					const m = match(log_txt, /(https:\/\/login\.tailscale\.com\/[^ \t\r\n]+)/);
+					if (m) auth_url = m[1];
+				}
 			}
-			return { ok: true, installed: true, running, backend_state, ips, auth_url, hostname, peer_count, version };
+			return { ok: true, installed: true, running, backend_state, ips, auth_url, hostname, peer_count, version, last_log };
 		}
 	},
 
@@ -1891,14 +1897,14 @@ const methods = {
 			if (length(host) && !match(host, /^[A-Za-z0-9][A-Za-z0-9-]{0,30}$/))
 				return { ok: false, error: 'Hostname must be 1–31 letters, numbers, or hyphens.' };
 
-			const args_cmd = [ '/usr/sbin/tailscale', 'up', '--timeout=15s' ];
+			const args_cmd = [ '/usr/sbin/tailscale', 'up', '--timeout=25s' ];
 			if (length(auth_key)) push(args_cmd, `--auth-key=${sh_quote(auth_key)}`);
 			if (length(routes)) push(args_cmd, `--advertise-routes=${sh_quote(replace(routes, / /g, ''))}`);
 			if (a.accept_routes) push(args_cmd, '--accept-routes');
 			if (a.exit_node) push(args_cmd, '--advertise-exit-node');
 			if (length(host)) push(args_cmd, `--hostname=${sh_quote(host)}`);
 
-			const cmd = `/etc/init.d/tailscale enable >/dev/null 2>&1; /etc/init.d/tailscale start >/dev/null 2>&1; sleep 1; (${join(' ', args_cmd)}) >/tmp/absnet-ts.log 2>&1 &`;
+			const cmd = `(/etc/init.d/tailscale enable >/dev/null 2>&1; /etc/init.d/tailscale start >/dev/null 2>&1; i=0; while [ $i -lt 15 ] && [ ! -S /var/run/tailscale/tailscaled.sock ]; do sleep 1; i=$((i+1)); done; ${join(' ', args_cmd)}) >/tmp/absnet-ts.log 2>&1 &`;
 			const ph = popen(cmd, 'r');
 			if (ph) ph.close();
 			return { ok: true };

@@ -68,6 +68,7 @@ const SIMPLE_MENU = [
 	{ id: 'wifi', icon: 'wifi', label: 'Wi-Fi', children: [] },
 	{ id: 'devices', icon: 'monitor-smartphone', label: 'Devices', children: [] },
 	{ id: 'lanports', icon: 'network', label: 'LAN & Ports', children: [] },
+	{ id: 'tailscale', icon: 'waypoints', label: 'Tailscale', children: [] },
 	{ id: 'system', icon: 'server-cog', label: 'System', children: [] }
 ];
 
@@ -424,6 +425,7 @@ return baseclass.extend({
 			if (this.tab == 'wifi') return this.drawNetWifi();
 			if (this.tab == 'devices') return this.drawSecAccess();
 			if (this.tab == 'lanports') return this.drawSimpleLanPorts();
+			if (this.tab == 'tailscale') { this.sub = 'tailscale'; return this.drawApplication(); }
 			if (this.tab == 'system') return this.drawSimpleSystemModern();
 			return this.drawSimpleHome();
 		}
@@ -2487,6 +2489,7 @@ return baseclass.extend({
 						kvRow(_('Node / Peers'), `${ts.hostname || '-'} · ${ts.peer_count ?? 0} peers`)
 					]),
 					ts.auth_url ? E('div', { 'style': 'margin-top:12px' }, [ E('a', { 'class': 'abs-pill-btn primary', 'href': ts.auth_url, 'target': '_blank', 'rel': 'noopener' }, [ ic('external-link'), _('Open Tailscale Login') ]) ]) : '',
+					ts.last_log ? E('pre', { 'class': 'nk-pre', 'style': 'margin-top:10px' }, [ ts.last_log ]) : '',
 					E('div', { 'class': 'abr-sys-acts' }, [
 						E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'disabled': inst ? null : '', 'click': () => callTsToggle(!running).then(() => { this.toast(running ? _('Stopping…') : _('Starting…'), true); window.setTimeout(() => this.refreshAll(), 2000); }) }, [ running ? _('Stop Service') : _('Start Service') ]),
 						E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'disabled': (inst && running) ? null : '', 'click': () => callTsDown().then(() => { this.toast(_('Disconnected.'), true); window.setTimeout(() => this.refreshAll(), 1500); }) }, [ _('Disconnect') ]),

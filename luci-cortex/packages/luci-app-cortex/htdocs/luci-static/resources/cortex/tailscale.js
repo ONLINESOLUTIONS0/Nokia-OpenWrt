@@ -28,6 +28,13 @@ const callSetIp = rpc.declare({ object: 'cortex.tailscale', method: 'set_ip', pa
 const callKeep = rpc.declare({ object: 'cortex.tailscale', method: 'keep', params: [ 'on' ] });
 const callService = rpc.declare({ object: 'cortex.tailscale', method: 'service', params: [ 'enabled' ] });
 
+/* Built-in Tailscale fallback (package "tailscale" in SquashFS via absnet.root) */
+const callBuiltinStatus = rpc.declare({ object: 'absnet.root', method: 'tailscale_status', expect: { '': {} } });
+const callBuiltinToggle = rpc.declare({ object: 'absnet.root', method: 'tailscale_toggle', params: [ 'enable' ], expect: { '': {} } });
+const callBuiltinUp = rpc.declare({ object: 'absnet.root', method: 'tailscale_up', params: [ 'auth_key', 'advertise_routes', 'accept_routes', 'exit_node', 'hostname' ], expect: { '': {} } });
+const callBuiltinDown = rpc.declare({ object: 'absnet.root', method: 'tailscale_down', expect: { '': {} } });
+const callBuiltinLogout = rpc.declare({ object: 'absnet.root', method: 'tailscale_logout', expect: { '': {} } });
+
 /* the network and device cortex-tailscale makes (files/env.sh TS_IFACE,
    TS_DEV; tests/run.sh of cortex-tailscale checks these) */
 const IFACE = 'tailscale';
@@ -75,26 +82,30 @@ return baseclass.extend({
 	   { failed: true } */
 	status() {
 		return callStatus().then((s) => s || {}, (e) => {
-			console.warn(e);
-			return /Object not found|Access denied/.test(e?.message || '') ? { missing: true } : { failed: true };
+			if (!/Object not found|Access denied/.test(e?.message || '')) {
+				console.warn(e);
+				return { failed: true };
+			}
+			return callBuiltinStatus().then((b) => (b && b.installed) ? { builtin: true, b } : { missing: true }, () => ({ missing: true }));
 		});
 	},
 
 	refresh() {
 		this.stop();
 		return this.status().then((s) => {
-			const prev = this.s?.backend?.state;
+			const prev = this.s?.builtin ? this.s.b?.backend_state : this.s?.backend?.state;
+			const cur = s?.builtin ? s.b?.backend_state : s?.backend?.state;
 			this.s = s || {};
 			/* a redraw replaces every field: skip it while one is being edited
 			 * (focused, or typed into), unless the state itself moved on */
-			const editing = this.drawn && prev == s?.backend?.state && [ ...this.root.querySelectorAll('input, select, textarea') ].some((e) =>
+			const editing = this.drawn && prev == cur && [ ...this.root.querySelectorAll('input, select, textarea') ].some((e) =>
 				e === document.activeElement || (e.type == 'checkbox' ? e.checked != e.defaultChecked : e.tagName == 'SELECT' ? false : e.value != e.defaultValue));
 			if ((this.root.isConnected || !this.drawn) && !editing)
 				this.draw();
 			/* poll while something moves: an install, a login, starting up */
-			const busy = s?.job?.state == 'running' || (s?.running && s?.backend?.state != 'Running');
+			const busy = s?.builtin ? (s.b?.running && s.b?.backend_state != 'Running') : (s?.job?.state == 'running' || (s?.running && s?.backend?.state != 'Running'));
 			if ((this.root.isConnected || !this.drawn) && !s.missing)
-				this.timer = setTimeout(() => this.refresh(), busy ? 2000 : 10000);
+				this.timer = setTimeout(() => this.refresh(), busy ? 2500 : 10000);
 		});
 	},
 
@@ -114,8 +125,12 @@ return baseclass.extend({
 		const s = this.s;
 		const nodes = [];
 
+		if (s.builtin) {
+			dom.content(this.root, this.builtinBoxes(s.b || {}));
+			return;
+		}
 		if (s.missing)
-			nodes.push(set.box(_('Tailscale'), 'waypoints', [ set.info(_('Tailscale is not part of this firmware (it has no cortex-tailscale package), so it cannot be installed from this page.')) ]));
+			nodes.push(set.box(_('Tailscale'), 'waypoints', [ set.info(_('Tailscale is not part of this firmware, so it cannot be configured from this page.')) ]));
 		else if (s.failed)
 			nodes.push(set.box(_('Tailscale'), 'waypoints', [ set.info(_('The router did not answer. Reload this page to try again.')) ]));
 		else if (s.job?.state == 'running')
@@ -138,6 +153,65 @@ return baseclass.extend({
 			nodes.unshift(set.info(_('The last Tailscale job failed: %s').format(s.job.message || '?')));
 
 		dom.content(this.root, nodes);
+	},
+
+	builtinBoxes(b) {
+		const running = !!b.running;
+		const connected = running && b.backend_state == 'Running';
+		const stateLabel = !running ? _('Stopped') :
+			({ Running: _('Connected'), Stopped: _('Disconnected'), NeedsLogin: _('Needs Login'),
+				NeedsMachineAuth: _('Waiting for approval'), Starting: _('Starting') }[b.backend_state] || b.backend_state || _('Starting'));
+		const rows = [
+			[ _('Status'), set.status(connected, stateLabel) ],
+			[ _('Version'), b.version || '-' ],
+			[ _('Tailscale IP'), (b.ips || []).join(', ') || '-' ],
+			[ _('Node / Peers'), `${b.hostname || '-'} · ${b.peer_count ?? 0} peers` ]
+		];
+		const acts = [
+			btn(running ? _('Stop Service') : _('Start Service'), () => this.act(callBuiltinToggle(!running), running ? _('Stopping Tailscale…') : _('Starting Tailscale…'))),
+			running ? btn(_('Disconnect'), () => this.act(callBuiltinDown(), _('Disconnected.'))) : '',
+			running ? btn(_('Logout'), () => { if (window.confirm(_('Log out from Tailscale?'))) this.act(callBuiltinLogout(), _('Logged out.')); }, 'cbi-button-negative') : ''
+		].filter(Boolean);
+		const authLink = b.auth_url ? E('p', { 'style': 'margin-top:10px' }, [
+			E('a', { 'class': 'btn cbi-button-positive', 'href': b.auth_url, 'target': '_blank', 'rel': 'noopener' }, [ _('Open Tailscale Login') ])
+		]) : '';
+		const logEl = b.last_log ? E('pre', { 'style': 'margin-top:10px;white-space:pre-wrap;font-size:12px;opacity:.9' }, [ b.last_log ]) : '';
+
+		const inKey = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'off', 'placeholder': 'tskey-auth-...' });
+		const inRoutes = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': '192.168.1.0/24', 'placeholder': '192.168.1.0/24' });
+		const inHost = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': b.hostname || '', 'placeholder': 'ABSNet-G2425G' });
+		const chkAcc = E('input', { 'type': 'checkbox' });
+		const chkExit = E('input', { 'type': 'checkbox' });
+		const connect = () => {
+			callBuiltinUp(inKey.value.trim(), inRoutes.value.trim(), chkAcc.checked, chkExit.checked, inHost.value.trim()).then((r) => {
+				if (r && r.ok === false)
+					ui.addNotification(null, E('p', {}, [ r.error || _('Could not connect.') ]), 'danger');
+				else {
+					inKey.value = '';
+					ui.addNotification(null, E('p', {}, [ _('Connecting Tailscale… (wait 5–15 seconds)') ]), 'info');
+				}
+				this.stop();
+				this.timer = setTimeout(() => this.refresh(), 3000);
+			}).catch((e) => ui.addNotification(null, E('p', {}, [ e.message || String(e) ]), 'danger'));
+		};
+
+		return [
+			set.box(_('Tailscale (Built-in)'), 'waypoints', [
+				E('table', { 'class': 'u-kv' }, rows.map(([ k, v ]) => E('tr', {}, [ E('th', {}, [ k ]), E('td', {}, [ v ]) ]))),
+				authLink,
+				logEl,
+				E('div', { 'class': 'u-slinks', 'style': 'margin-top:12px;display:flex;gap:8px;flex-wrap:wrap' }, acts)
+			]),
+			set.box(_('Connect & Routes'), 'lock', [
+				set.info(_('Paste a Tailscale Auth Key (tskey-auth-...) to connect immediately, or leave blank and click Connect to get a login URL above.')),
+				E('div', { 'class': 'u-frow' }, [ E('label', {}, [ _('Auth Key (optional)') ]), inKey ]),
+				E('div', { 'class': 'u-frow' }, [ E('label', {}, [ _('Advertise LAN Subnet') ]), inRoutes ]),
+				E('div', { 'class': 'u-frow' }, [ E('label', {}, [ _('Node Hostname') ]), inHost ]),
+				E('div', { 'class': 'u-frow' }, [ E('label', {}, [ chkAcc, ' ', _('Accept Routes') ]) ]),
+				E('div', { 'class': 'u-frow' }, [ E('label', {}, [ chkExit, ' ', _('Advertise as Exit Node') ]) ]),
+				E('div', { 'class': 'u-slinks', 'style': 'margin-top:12px' }, [ btn(_('Connect'), connect, 'cbi-button-positive important') ])
+			])
+		];
 	},
 
 	jobBox() {
