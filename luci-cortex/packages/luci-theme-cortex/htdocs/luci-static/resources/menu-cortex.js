@@ -11,26 +11,16 @@
  * Licensed to the public under the Apache License 2.0.
  */
 
-/* Simple mode sidebar: clean, modern consumer-router sections covering every
-   everyday option without overwhelming clutter. */
+/* Simple mode sidebar: strictly everyday common-router essentials.
+   Switch to Advanced mode anytime for full ISP, VLAN, VPN, firewall, and diagnostics tools. */
 const SIMPLE_NAV = [
 	{ section: null, items: [
-		[ 'dashboard', 'gauge', _('Overview') ],
+		[ 'dashboard', 'gauge', _('Home') ],
 		[ 'settings/internet', 'globe', _('Internet') ],
 		[ 'settings/wifi', 'wifi', _('Wi-Fi') ],
-		[ 'settings/networks', 'network', _('LAN & DHCP') ],
 		[ 'clients', 'monitor-smartphone', _('Devices') ],
-		[ 'ports', 'ethernet-port', _('Ports') ]
-	] },
-	{ section: _('Security & Services'), items: [
-		[ 'settings/policy/table', 'shield', _('Firewall & NAT') ],
-		[ 'settings/vpn', 'lock', _('VPN') ],
-		[ 'settings/hardware/phone', 'phone', _('Phone (VoIP)') ]
-	] },
-	{ section: _('Management'), items: [
-		[ 'settings/management', 'server-cog', _('System') ],
-		[ 'settings/updates', 'hard-drive-download', _('Firmware') ],
-		[ 'status/logs/events', 'scroll-text', _('Logs') ]
+		[ 'settings/networks', 'network', _('LAN') ],
+		[ 'settings/management', 'server-cog', _('System') ]
 	] }
 ];
 
@@ -257,9 +247,14 @@ return baseclass.extend({
 				b.setAttribute('aria-pressed', String(b.getAttribute('data-uimode') == um)));
 		};
 
-		window.absnetOnUiMode = () => {
+		window.absnetOnUiMode = (um) => {
 			const p = L.env.dispatchpath || [];
-			if (p[0] == 'admin' && (!p[1] || p[1] == 'dashboard')) {
+			const onDash = (p[0] == 'admin' && (!p[1] || p[1] == 'dashboard'));
+			if (um === 'simple' && !onDash) {
+				location.href = L.url('admin/dashboard');
+				return;
+			}
+			if (onDash) {
 				location.reload();
 				return;
 			}

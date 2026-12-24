@@ -43,6 +43,15 @@ const callTsUp = rpc.declare({ object: 'absnet.root', method: 'tailscale_up', pa
 const callTsDown = rpc.declare({ object: 'absnet.root', method: 'tailscale_down', expect: { '': {} } });
 const callTsLogout = rpc.declare({ object: 'absnet.root', method: 'tailscale_logout', expect: { '': {} } });
 
+const SIMPLE_MENU = [
+	{ id: 'overview', icon: 'gauge', label: 'Home', children: [] },
+	{ id: 'internet', icon: 'globe', label: 'Internet', children: [] },
+	{ id: 'wifi', icon: 'wifi', label: 'Wi-Fi', children: [] },
+	{ id: 'devices', icon: 'monitor-smartphone', label: 'Devices', children: [] },
+	{ id: 'lan', icon: 'network', label: 'LAN', children: [] },
+	{ id: 'system', icon: 'server-cog', label: 'System', children: [] }
+];
+
 const MENU = [
 	{ id: 'overview', icon: 'gauge', label: 'Overview', children: [] },
 	{ id: 'status', icon: 'activity', label: 'Status', children: [
@@ -211,15 +220,17 @@ return baseclass.extend({
 		]);
 	},
 
-	render([ data, slot, ts ]) {
+	render([ data, slot, ts ], mode) {
 		this.d = data || { system: {}, optical: {}, ifstats: [], wan_status: {}, wan_rows: [], lan: {}, ports: [], radios: [], wifi: [], portfwds: [], access: { mode: 'blacklist', blacklist: [], whitelist: [] }, security: { dmz: {}, firewall: {} }, clients: [], tr069: {}, apps: { upnp: {}, ddns: {}, voice: {} }, services: {} };
 		this.slot = slot || null;
 		this.ts = ts || { installed: false };
+		this.simple = (mode !== 'advanced');
 		this.tab = 'overview';
 		this.sub = '';
 		this.expanded = 'overview';
 		this.devQuery = '';
 		this.listTab = 'blacklist';
+		this.wanSel = (this.d.wan_status?.iface == 'wan2') ? 'lan1' : 'pon0';
 		this.wanEdit = null;
 		this.diagOut = '';
 		this.diagMeta = '';
@@ -235,7 +246,7 @@ return baseclass.extend({
 			this.nav,
 			E('div', { 'class': 'abc-side-foot' }, [
 				E('strong', {}, [ 'ABSNet OS' ]),
-				E('span', {}, [ _('Nokia G-2425G · Root') ])
+				E('span', {}, [ this.simple ? _('Simple Mode') : _('Nokia G-2425G · Root') ])
 			])
 		]);
 		this.headerMeta = E('div', { 'class': 'abc-subbar' });
@@ -254,8 +265,13 @@ return baseclass.extend({
 		ui.addNotification(null, E('p', {}, [ msg ]), ok ? 'info' : 'error');
 	},
 
+	menuList() {
+		return this.simple ? SIMPLE_MENU : MENU;
+	},
+
 	sectionDef(id) {
-		return MENU.find((m) => m.id == id) || MENU[0];
+		const list = this.menuList();
+		return list.find((m) => m.id == id) || list[0];
 	},
 
 	go(tab, sub) {
@@ -308,7 +324,9 @@ return baseclass.extend({
 				E('div', {}, [
 					E('h1', { 'class': 'abc-title' }, [ pageTitle ]),
 					E('p', { 'class': 'abc-subtitle' }, [
-						`${sys.model || 'Nokia G-2425G'} · ${sys.hostname || 'ABSNet-G2425G'}${slotTxt ? ` · ${slotTxt}` : ''}`
+						this.simple
+							? `${sys.model || 'Nokia G-2425G'} · ${sys.hostname || 'ABSNet-G2425G'}`
+							: `${sys.model || 'Nokia G-2425G'} · ${sys.hostname || 'ABSNet-G2425G'}${slotTxt ? ` · ${slotTxt}` : ''}`
 					])
 				]),
 				E('div', { 'class': 'abc-top-right' }, [
@@ -337,7 +355,7 @@ return baseclass.extend({
 	},
 
 	drawNav() {
-		dom.content(this.nav, MENU.map((sec) => {
+		dom.content(this.nav, this.menuList().map((sec) => {
 			const isActive = (this.tab == sec.id);
 			const isOpen = (this.expanded == sec.id) && sec.children.length > 0;
 			const headBtn = E('button', {
@@ -373,12 +391,459 @@ return baseclass.extend({
 	},
 
 	drawBody() {
+		if (this.simple) {
+			if (this.tab == 'overview') return this.drawSimpleHome();
+			if (this.tab == 'internet') return this.drawSimpleInternet();
+			if (this.tab == 'wifi') return this.drawSimpleWifi();
+			if (this.tab == 'devices') return this.drawSimpleDevices();
+			if (this.tab == 'lan') return this.drawSimpleLan();
+			if (this.tab == 'system') return this.drawSimpleSystem();
+			return this.drawSimpleHome();
+		}
 		if (this.tab == 'overview') return this.drawOverview();
 		if (this.tab == 'status') return this.drawStatus();
 		if (this.tab == 'network') return this.drawNetwork();
 		if (this.tab == 'security') return this.drawSecurity();
 		if (this.tab == 'application') return this.drawApplication();
 		if (this.tab == 'maintenance') return this.drawMaintenance();
+	},
+
+	/* ==================== SIMPLE MODE (COMMON ROUTER ESSENTIALS) ==================== */
+	drawSimpleHome() {
+		const sys = this.d.system || {};
+		const ws = this.d.wan_status || {};
+		const lan = this.d.lan || {};
+		const wifi = (this.d.wifi || []).filter((w) => w.primary);
+		const wfList = wifi.length ? wifi : (this.d.wifi || []);
+		const clients = this.d.clients || [];
+		const ports = this.d.ports || [];
+		const online = !!ws.up;
+		const wifiCnt = clients.filter((c) => c.type == 'wifi').length;
+		const wiredCnt = clients.length - wifiCnt;
+		const upPorts = ports.filter((p) => p.up).length;
+		const primaryWf = wfList.find((w) => w.enabled) || wfList[0];
+
+		const tnode = (icon, title, sub, cls, onclick) => E('button', {
+			'type': 'button',
+			'class': `abs-tnode abc-tnbtn${cls ? ` ${cls}` : ''}`,
+			'click': onclick
+		}, [
+			E('span', { 'class': 'abs-tic' }, [ ic(icon) ]),
+			E('span', { 'class': 'abs-tmeta' }, [ E('strong', {}, [ title ]), E('small', {}, [ sub ]) ])
+		]);
+
+		dom.content(this.body, [
+			E('section', { 'class': `abs-hero abc-hero is-${online ? 'ok' : 'off'}` }, [
+				E('div', { 'class': 'abs-hero-top' }, [
+					E('div', { 'class': 'abs-hero-id' }, [
+						E('span', { 'class': `abs-dot is-${online ? 'ok' : 'off'}` }),
+						E('div', {}, [
+							E('h2', { 'class': 'abs-hero-title' }, [ online ? _('You are Online') : _('No Internet Connection') ]),
+							E('p', { 'class': 'abs-hero-sub' }, [
+								online
+									? _('IP %s · Uptime %s').format(ws.ip || '-', fmtUptime(sys.uptime))
+									: _('Connect your internet cable or open Internet settings to get online.')
+							])
+						])
+					]),
+					E('div', { 'class': 'abs-hero-acts' }, [
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => this.go('internet') }, [ ic('globe'), _('Internet') ]),
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn primary', 'click': () => this.go('wifi') }, [ ic('wifi'), _('Wi-Fi') ])
+					])
+				]),
+				E('div', { 'class': 'abs-topo' }, [
+					tnode('globe', _('Internet'), online ? (ws.ip || _('Connected')) : _('Offline'), online ? 'ok' : 'off', () => this.go('internet')),
+					E('span', { 'class': `abs-tline${online ? ' ok' : ''}` }),
+					tnode('router', sys.hostname || 'ABSNet-G2425G', lan.ipaddr || '192.168.1.254', 'main', () => this.go('lan')),
+					E('span', { 'class': 'abs-tline ok' }),
+					tnode('wifi', _('Wi-Fi'), primaryWf ? primaryWf.ssid : _('Off'), wfList.some((w) => w.enabled) ? 'ok' : '', () => this.go('wifi')),
+					E('span', { 'class': 'abs-tline ok' }),
+					tnode('monitor-smartphone', _('%d Devices').format(clients.length), _('%d Wi-Fi · %d wired').format(wifiCnt, wiredCnt), clients.length ? 'ok' : '', () => this.go('devices'))
+				])
+			]),
+			E('div', { 'class': 'abs-kpi-grid' }, [
+				E('button', { 'type': 'button', 'class': `abs-kpi abc-kpibtn tone-${online ? 'green' : 'red'}`, 'click': () => this.go('internet') }, [
+					E('div', { 'class': 'abs-kpi-top' }, [ E('span', { 'class': 'abs-kpi-ic' }, [ ic('globe') ]), E('span', { 'class': 'abs-kpi-lbl' }, [ _('Internet') ]) ]),
+					E('div', { 'class': 'abs-kpi-val' }, [ online ? _('Online') : _('Offline') ]),
+					E('div', { 'class': 'abs-kpi-sub' }, [ online ? (ws.ip || _('Connected')) : _('Disconnected') ])
+				]),
+				E('button', { 'type': 'button', 'class': 'abs-kpi abc-kpibtn tone-blue', 'click': () => this.go('wifi') }, [
+					E('div', { 'class': 'abs-kpi-top' }, [ E('span', { 'class': 'abs-kpi-ic' }, [ ic('wifi') ]), E('span', { 'class': 'abs-kpi-lbl' }, [ _('Wi-Fi') ]) ]),
+					E('div', { 'class': 'abs-kpi-val' }, [ `${wfList.filter((w) => w.enabled).length} / ${wfList.length || 2} On` ]),
+					E('div', { 'class': 'abs-kpi-sub' }, [ primaryWf ? primaryWf.ssid : _('Off') ])
+				]),
+				E('button', { 'type': 'button', 'class': 'abs-kpi abc-kpibtn tone-navy', 'click': () => this.go('devices') }, [
+					E('div', { 'class': 'abs-kpi-top' }, [ E('span', { 'class': 'abs-kpi-ic' }, [ ic('monitor-smartphone') ]), E('span', { 'class': 'abs-kpi-lbl' }, [ _('Devices') ]) ]),
+					E('div', { 'class': 'abs-kpi-val' }, [ String(clients.length) ]),
+					E('div', { 'class': 'abs-kpi-sub' }, [ _('%d Wi-Fi · %d wired').format(wifiCnt, wiredCnt) ])
+				]),
+				E('button', { 'type': 'button', 'class': 'abs-kpi abc-kpibtn tone-green', 'click': () => this.go('lan') }, [
+					E('div', { 'class': 'abs-kpi-top' }, [ E('span', { 'class': 'abs-kpi-ic' }, [ ic('ethernet-port') ]), E('span', { 'class': 'abs-kpi-lbl' }, [ _('LAN Ports') ]) ]),
+					E('div', { 'class': 'abs-kpi-val' }, [ `${upPorts} / ${ports.length || 4} Up` ]),
+					E('div', { 'class': 'abs-kpi-sub' }, [ lan.ipaddr || '192.168.1.254' ])
+				])
+			]),
+			E('div', { 'class': 'abc-grid2' }, [
+				E('div', { 'class': 'abc-card' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('wifi'), E('strong', {}, [ _('Quick Wi-Fi') ]) ]),
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => this.go('wifi') }, [ _('Edit Wi-Fi') ])
+					]),
+					E('div', { 'class': 'abc-wifi-quick' }, wfList.map((w) => kvRow(`${w.band} · ${w.enabled ? _('On') : _('Off')}`, w.ssid || '-'))),
+					primaryWf && primaryWf.key ? E('div', { 'class': 'abc-actions', 'style': 'margin-top:12px' }, [
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => copyText(primaryWf.key, () => this.toast(_('Wi-Fi password copied.'), true)) }, [ ic('check'), _('Copy Wi-Fi Password') ])
+					]) : ''
+				]),
+				E('div', { 'class': 'abc-card' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('ethernet-port'), E('strong', {}, [ _('LAN Ports') ]) ]),
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => this.go('lan') }, [ _('LAN Settings') ])
+					]),
+					E('div', { 'class': 'abc-ports' }, ports.map((p) => E('div', { 'class': `abc-port${p.up ? ' up' : ''}` }, [
+						E('span', { 'class': 'abc-port-led' }),
+						ic('ethernet-port'),
+						E('strong', {}, [ p.label ]),
+						E('small', {}, [ p.up ? (p.speed || _('Connected')) : _('Empty') ])
+					])))
+				])
+			])
+		]);
+	},
+
+	drawSimpleInternet() {
+		const rows = this.d.wan_rows || [];
+		const isLan1 = this.wanSel == 'lan1';
+		const cur = isLan1
+			? (rows.find((r) => r.port == 'lan1') || { iface: 'wan2', port: 'lan1', service_type: 'INTERNET', vlan: '', pbit: '', mtu: '', nat: true, ip_mode: 'ipv4', mode: 'dhcp', bridge_ports: [], bridge_wifi: [] })
+			: (rows.find((r) => r.iface == 'wan') || rows.find((r) => r.port == 'pon0') || { iface: 'wan', port: 'pon0', service_type: 'INTERNET', vlan: '', pbit: '', mtu: '', nat: true, ip_mode: 'ipv4', mode: 'pppoe', bridge_ports: [], bridge_wifi: [] });
+
+		const initMode = (cur.mode == 'pppoe' || cur.mode == 'static' || cur.mode == 'dhcp') ? cur.mode : 'dhcp';
+		const isBridge = cur.mode == 'none';
+
+		const selMode = E('select', { 'class': 'cbi-input-select' }, [
+			E('option', { 'value': 'pppoe', 'selected': initMode == 'pppoe' ? '' : null }, [ _('PPPoE (Username & Password)') ]),
+			E('option', { 'value': 'dhcp', 'selected': initMode == 'dhcp' ? '' : null }, [ _('Dynamic IP (DHCP)') ]),
+			E('option', { 'value': 'static', 'selected': initMode == 'static' ? '' : null }, [ _('Static IP') ])
+		]);
+		const inVlan = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '1', 'max': '4094', 'placeholder': _('Optional (e.g. 100)'), 'value': cur.vlan || '' });
+		const inUser = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': _('ISP Username'), 'value': cur.username || '' });
+		const inPass = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'placeholder': _('ISP Password'), 'value': cur.password || '' });
+		const eyeBtn = E('button', { 'type': 'button', 'class': 'abc-eye', 'click': () => { inPass.type = inPass.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
+		const inIp = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': cur.ipaddr || '' });
+		const inMask = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': cur.netmask || '255.255.255.0' });
+		const inGw = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': cur.gateway || '' });
+		const inDns1 = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '8.8.8.8', 'value': cur.dns1 || '' });
+		const inDns2 = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '1.1.1.1', 'value': cur.dns2 || '' });
+
+		const pppBox = E('div', { 'class': 'abc-row2' }, [
+			E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Username') ]), inUser ]),
+			E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Password') ]), E('div', { 'class': 'abc-pw' }, [ inPass, eyeBtn ]) ])
+		]);
+		const staticBox = E('div', {}, [
+			E('div', { 'class': 'abc-row2' }, [
+				E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('IP Address') ]), inIp ]),
+				E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Subnet Mask') ]), inMask ])
+			]),
+			E('div', { 'class': 'abc-field', 'style': 'max-width:320px' }, [ E('label', {}, [ _('Default Gateway') ]), inGw ])
+		]);
+		const dnsBox = E('div', { 'class': 'abc-row2' }, [
+			E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Primary DNS') ]), inDns1 ]),
+			E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Secondary DNS') ]), inDns2 ])
+		]);
+		const syncMode = () => {
+			const m = selMode.value;
+			pppBox.hidden = (m != 'pppoe');
+			staticBox.hidden = (m != 'static');
+			dnsBox.hidden = !(m == 'static' || m == 'dhcp');
+		};
+		selMode.addEventListener('change', syncMode);
+		syncMode();
+
+		const msg = E('span', { 'class': 'abc-msg' });
+		const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => {
+			if (isBridge && !window.confirm(_('This connection is currently in Bridge Mode. Switching it to %s will replace Bridge Mode. Continue?').format(selMode.value.toUpperCase())))
+				return;
+			saveBtn.disabled = true; msg.textContent = '';
+			// Preserve Advanced WAN settings (service_type, pbit, mtu, nat, ip_mode) untouched
+			callSetInet(cur.iface || '', this.wanSel, cur.service_type || 'INTERNET', inVlan.value, cur.pbit || '', cur.mtu || '', cur.nat !== false, cur.ip_mode || 'ipv4', selMode.value, inUser.value, inPass.value, cur.service || '', inIp.value, inMask.value, inGw.value, inDns1.value, inDns2.value, [], []).then((r) => {
+				saveBtn.disabled = false;
+				if (!r?.ok) { msg.className = 'abc-msg bad'; msg.textContent = r?.error || _('Could not save settings.'); return this.toast(msg.textContent, false); }
+				this.toast(_('Internet settings saved. Connecting…'), true);
+				window.setTimeout(() => this.refreshAll(), 2200);
+			}).catch((e) => { saveBtn.disabled = false; this.toast(e.message, false); });
+		} }, [ ic('check'), _('Save & Connect') ]);
+
+		const hasAdv = isBridge || rows.length > 1 || (cur.service_type && cur.service_type != 'INTERNET') || !!cur.pbit || !!cur.mtu;
+
+		dom.content(this.body, [
+			E('div', { 'class': 'abc-card', 'style': 'max-width:760px' }, [
+				E('div', { 'class': 'abc-card-h abc-dev-h' }, [
+					E('div', { 'class': 'abc-card-t' }, [
+						ic('globe'),
+						E('div', {}, [
+							E('strong', {}, [ isLan1 ? _('Ethernet Internet (LAN 1)') : _('Fiber Internet (PON)') ]),
+							E('small', { 'class': 'abc-card-sub' }, [ cur.up ? _('Connected · %s').format(cur.ip || '-') : _('Not connected') ])
+						])
+					]),
+					E('div', { 'class': 'abc-seg' }, [
+						E('button', { 'type': 'button', 'class': !isLan1 ? 'active' : '', 'click': () => { this.wanSel = 'pon0'; this.drawSimpleInternet(); } }, [ _('Fiber') ]),
+						E('button', { 'type': 'button', 'class': isLan1 ? 'active' : '', 'click': () => { this.wanSel = 'lan1'; this.drawSimpleInternet(); } }, [ _('LAN 1') ])
+					])
+				]),
+				hasAdv ? E('p', { 'class': 'abc-note', 'style': 'margin:0 0 12px' }, [
+					_('Advanced profile settings (multi-WAN, TR-069, VLAN priority, MTU) are preserved automatically. Switch to Advanced mode to edit them.')
+				]) : '',
+				E('div', { 'class': 'abc-row2' }, [
+					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Connection Type') ]), selMode ]),
+					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('VLAN ID') ]), inVlan ])
+				]),
+				pppBox, staticBox, dnsBox,
+				E('div', { 'class': 'abc-actions' }, [ msg, saveBtn ])
+			])
+		]);
+	},
+
+	drawSimpleWifi() {
+		const all = this.d.wifi || [];
+		const nets = all.filter((w) => w.primary);
+		const shown = nets.length ? nets : all.slice(0, 2);
+		const refs = [];
+		const syncCheck = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp' });
+
+		const cards = shown.map((n, idx) => {
+			const is5 = !!n.is5;
+			const inpName = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'maxlength': '32', 'value': n.ssid || '' });
+			const inpKey = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'maxlength': '63', 'value': n.key || '' });
+			const strBar = E('i'); const strTxt = E('span');
+			const updateStr = () => {
+				const s = pwStrength(inpKey.value);
+				strBar.style.width = `${s.pct}%`; strBar.className = `is-${s.cls}`; strTxt.textContent = s.label;
+			};
+			updateStr();
+			inpKey.addEventListener('input', () => {
+				updateStr();
+				if (idx == 0 && syncCheck.checked) refs.forEach((r, j) => { if (j > 0) { r.inpKey.value = inpKey.value; r.updateStr(); } });
+			});
+			inpName.addEventListener('input', () => {
+				if (idx == 0 && syncCheck.checked) refs.forEach((r, j) => { if (j > 0) r.inpName.value = inpName.value; });
+			});
+			const eyeBtn = E('button', { 'type': 'button', 'class': 'abc-eye', 'click': () => { inpKey.type = inpKey.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
+			const copyBtn = E('button', { 'type': 'button', 'class': 'abc-eye', 'click': () => copyText(inpKey.value, () => this.toast(_('Wi-Fi password copied.'), true)) }, [ ic('check') ]);
+			const chkOn = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': n.enabled ? '' : null });
+			const chkHide = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': n.hidden ? '' : null });
+			const msg = E('span', { 'class': 'abc-msg' });
+
+			const saveLbl = E('span', {}, [ _('Save %s').format(n.band) ]);
+			const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => {
+				saveBtn.disabled = true; msg.textContent = '';
+				// Preserve Advanced radio settings (encryption, isolate, wmm, maxassoc, channel, htmode, txpower)
+				const jobs = (idx == 0 && syncCheck.checked && refs.length > 1)
+					? refs.map((r) => callSetWifi(r.n.sid, inpName.value, inpKey.value, r.n.encryption || 'sae-mixed', r.chkHide.checked, r.chkOn.checked, !!r.n.isolate, r.n.wmm !== false, r.n.maxassoc || '', r.n.channel || '', r.n.htmode || '', r.n.txpower || ''))
+					: [ callSetWifi(n.sid, inpName.value, inpKey.value, n.encryption || 'sae-mixed', chkHide.checked, chkOn.checked, !!n.isolate, n.wmm !== false, n.maxassoc || '', n.channel || '', n.htmode || '', n.txpower || '') ];
+				Promise.all(jobs).then((results) => {
+					saveBtn.disabled = false;
+					const bad = results.find((r) => !r?.ok);
+					if (bad) { msg.className = 'abc-msg bad'; msg.textContent = bad.error || _('Could not save Wi-Fi.'); return this.toast(msg.textContent, false); }
+					this.toast(_('Wi-Fi saved. Reloading…'), true);
+					window.setTimeout(() => this.refreshAll(), 1800);
+				}).catch((e) => { saveBtn.disabled = false; this.toast(e.message, false); });
+			} }, [ ic('check'), saveLbl ]);
+
+			if (idx == 0) {
+				syncCheck.addEventListener('change', () => {
+					saveLbl.textContent = (syncCheck.checked && refs.length > 1) ? _('Save Both Bands') : _('Save %s').format(n.band);
+				});
+			}
+
+			refs.push({ n, inpName, inpKey, chkOn, chkHide, updateStr });
+
+			return E('div', { 'class': 'abc-card abc-wf-card' }, [
+				E('div', { 'class': 'abc-card-h' }, [
+					E('div', { 'class': 'abc-card-t' }, [
+						E('span', { 'class': `abc-band-ic ${is5 ? 'b5' : 'b2'}` }, [ ic('wifi') ]),
+						E('div', {}, [
+							E('strong', {}, [ `${n.band} Wi-Fi` ]),
+							E('small', { 'class': 'abc-card-sub' }, [ is5 ? _('Faster speed') : _('Wider coverage') ])
+						])
+					]),
+					togRow(chkOn, _('On'))
+				]),
+				E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Wi-Fi Name') ]), inpName ]),
+				E('div', { 'class': 'abc-field' }, [
+					E('label', {}, [ _('Wi-Fi Password') ]),
+					E('div', { 'class': 'abc-pw' }, [ inpKey, eyeBtn, copyBtn ]),
+					E('div', { 'class': 'abc-pw-str' }, [ E('div', { 'class': 'abc-pw-track' }, [ strBar ]), strTxt ])
+				]),
+				E('div', { 'class': 'abc-field abc-chk' }, [ togRow(chkHide, _('Hide Wi-Fi name')) ]),
+				E('div', { 'class': 'abc-actions' }, [ msg, saveBtn ])
+			]);
+		});
+
+		dom.content(this.body, [
+			shown.length > 1 ? E('div', { 'class': 'abc-sync-bar' }, [
+				togRow(syncCheck, _('Use the same name & password for both 2.4 GHz and 5 GHz'))
+			]) : '',
+			E('div', { 'class': 'abc-grid2' }, cards.length ? cards : [ E('div', { 'class': 'abc-card' }, [ _('No Wi-Fi radios available.') ]) ]),
+			E('p', { 'class': 'abc-note' }, [ _('Need channels, bandwidth, extra guest networks, or Tx power? Switch to Advanced mode.') ])
+		]);
+	},
+
+	drawSimpleDevices() {
+		const all = this.d.clients || [];
+		const acc = this.d.access || { mode: 'blacklist', blacklist: [], whitelist: [] };
+		const isWL = acc.mode == 'whitelist';
+		const q = this.devQuery.trim().toLowerCase();
+		const list = q ? all.filter((c) => `${c.hostname} ${c.ip} ${c.mac}`.toLowerCase().indexOf(q) >= 0) : all;
+		const search = E('input', { 'type': 'search', 'class': 'cbi-input-text abc-search', 'placeholder': _('Search devices…'), 'value': this.devQuery });
+		search.addEventListener('input', () => { this.devQuery = search.value; this.drawSimpleDevices(); });
+
+		const toggleBlock = (c) => {
+			const act = c.blacklisted ? 'remove' : 'add';
+			callDevAccess(c.mac, 'blacklist', act).then((r) => {
+				if (!r?.ok) return this.toast(r?.error || _('Action failed.'), false);
+				this.toast(act == 'add' ? _('Blocked %s.').format(c.hostname) : _('Unblocked %s.').format(c.hostname), true);
+				this.refreshAll();
+			});
+		};
+
+		dom.content(this.body, [
+			isWL ? E('div', { 'class': 'abc-card' }, [
+				E('p', { 'class': 'abc-info-p', 'style': 'margin:0' }, [ _('Whitelist Mode is currently active from Advanced mode. Switch to Advanced mode to manage allowed devices.') ])
+			]) : '',
+			E('div', { 'class': 'abc-card' }, [
+				E('div', { 'class': 'abc-card-h abc-dev-h' }, [
+					E('div', { 'class': 'abc-card-t' }, [ ic('monitor-smartphone'), E('strong', {}, [ _('Connected Devices (%d)').format(list.length) ]) ]),
+					E('div', { 'class': 'abc-dev-tools' }, [ search ])
+				]),
+				list.length ? E('div', { 'class': 'abc-table-wrap' }, [
+					E('table', { 'class': 'abc-table' }, [
+						E('thead', {}, [ E('tr', {}, [ E('th', {}, [ _('Device') ]), E('th', {}, [ _('IP Address') ]), E('th', {}, [ _('Connection') ]), E('th', {}, [ _('Status') ]), !isWL ? E('th', {}, [ '' ]) : '' ]) ]),
+						E('tbody', {}, list.map((c) => {
+							const sig = c.type == 'wifi' ? sigLabel(c.signal) : { txt: _('Cable'), cls: 'wired' };
+							const blocked = !!c.blocked;
+							return E('tr', { 'class': blocked ? 'abc-row-blocked' : '' }, [
+								E('td', {}, [ E('div', { 'class': 'abc-dev-name' }, [ ic(c.type == 'wifi' ? 'wifi' : 'ethernet-port'), E('div', {}, [ E('strong', {}, [ c.hostname ]), E('small', { 'class': 'abc-card-sub' }, [ c.mac ]) ]) ]) ]),
+								E('td', {}, [ c.ip ]),
+								E('td', {}, [ E('span', { 'class': `abc-badge ${sig.cls}` }, [ sig.txt ]) ]),
+								E('td', {}, [ E('span', { 'class': `abc-badge ${blocked ? 'blocked' : 'strong'}` }, [ blocked ? _('Blocked') : _('Online') ]) ]),
+								!isWL ? E('td', { 'class': 'abc-tr-act' }, [
+									E('button', { 'type': 'button', 'class': `btn abc-act-btn ${blocked ? 'abc-unblock-btn' : 'cbi-button-negative'}`, 'click': () => toggleBlock(c) }, [ ic(blocked ? 'check' : 'ban'), blocked ? _('Unblock') : _('Block') ])
+								]) : ''
+							]);
+						}))
+					])
+				]) : E('div', { 'class': 'abc-empty' }, [ ic('monitor-smartphone'), E('strong', {}, [ q ? _('No matching devices') : _('No devices connected') ]) ])
+			])
+		]);
+		if (q) { search.focus(); search.setSelectionRange(q.length, q.length); }
+	},
+
+	drawSimpleLan() {
+		const l = this.d.lan || {};
+		const ports = this.d.ports || [];
+		const inIp = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': l.ipaddr || '192.168.1.254' });
+		const inMask = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': l.netmask || '255.255.255.0' });
+		const inDns1 = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '8.8.8.8', 'value': l.dns1 || '' });
+		const inDns2 = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '1.1.1.1', 'value': l.dns2 || '' });
+		const chkDhcp = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': l.dhcp_enabled !== false ? '' : null });
+		const msg = E('span', { 'class': 'abc-msg' });
+
+		dom.content(this.body, [
+			E('div', { 'class': 'abc-grid2' }, [
+				E('div', { 'class': 'abc-card' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('network'), E('strong', {}, [ _('Local Network (LAN)') ]) ]),
+						togRow(chkDhcp, _('DHCP On'))
+					]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Router IP') ]), inIp ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Subnet Mask') ]), inMask ])
+					]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Primary DNS') ]), inDns1 ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Secondary DNS') ]), inDns2 ])
+					]),
+					E('div', { 'class': 'abc-actions' }, [ msg, E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => {
+						msg.textContent = '';
+						// Preserve existing DHCP pool start/limit/leasetime
+						callSetLan(inIp.value, inMask.value, chkDhcp.checked, l.start || '100', l.limit || '150', l.leasetime || '12h', inDns1.value, inDns2.value).then((r) => {
+							if (!r?.ok) { msg.className = 'abc-msg bad'; msg.textContent = r?.error || _('Could not save.'); return this.toast(msg.textContent, false); }
+							this.toast(_('LAN settings saved.'), true);
+							window.setTimeout(() => this.refreshAll(), 2200);
+						});
+					} }, [ ic('check'), _('Save LAN') ]) ])
+				]),
+				E('div', { 'class': 'abc-card' }, [
+					E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('ethernet-port'), E('strong', {}, [ _('Ethernet Ports') ]) ]) ]),
+					E('div', { 'class': 'abc-ports' }, ports.map((p) => E('div', { 'class': `abc-port${p.up ? ' up' : ''}` }, [
+						E('span', { 'class': 'abc-port-led' }),
+						ic('ethernet-port'),
+						E('strong', {}, [ p.label ]),
+						E('small', {}, [ p.up ? (p.speed || _('Connected')) : _('Empty') ])
+					])))
+				])
+			])
+		]);
+	},
+
+	drawSimpleSystem() {
+		const sys = this.d.system || {};
+		const inHost = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': sys.hostname || '' });
+		const selUser = E('select', { 'class': 'cbi-input-select' }, [
+			E('option', { 'value': 'root' }, [ _('root (Admin)') ]),
+			E('option', { 'value': 'admin' }, [ _('admin (Customer Portal)') ])
+		]);
+		const p1 = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'new-password' });
+		const p2 = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'new-password' });
+		const strBar = E('i'); const strTxt = E('span');
+		p1.addEventListener('input', () => {
+			const s = pwStrength(p1.value);
+			strBar.style.width = `${s.pct}%`; strBar.className = `is-${s.cls}`; strTxt.textContent = p1.value ? s.label : '';
+		});
+
+		dom.content(this.body, [
+			E('div', { 'class': 'abc-grid2' }, [
+				E('div', { 'class': 'abc-card' }, [
+					E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('key-round'), E('strong', {}, [ _('Change Password') ]) ]) ]),
+					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Account') ]), selUser ]),
+					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('New Password') ]), p1, E('div', { 'class': 'abc-pw-str' }, [ E('div', { 'class': 'abc-pw-track' }, [ strBar ]), strTxt ]) ]),
+					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Confirm Password') ]), p2 ]),
+					E('div', { 'class': 'abc-actions' }, [ E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => {
+						if (p1.value.length < 6) return this.toast(_('Password must be at least 6 characters.'), false);
+						if (p1.value !== p2.value) return this.toast(_('Passwords do not match.'), false);
+						callSetPw(selUser.value, p1.value).then((r) => {
+							if (!r?.ok) return this.toast(r?.error || _('Update failed.'), false);
+							p1.value = ''; p2.value = ''; strBar.style.width = '0%'; strTxt.textContent = '';
+							this.toast(_('Password updated for %s.').format(r.user), true);
+						});
+					} }, [ ic('key-round'), _('Update Password') ]) ])
+				]),
+				E('div', { 'class': 'abc-card' }, [
+					E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('router'), E('strong', {}, [ _('Router Controls') ]) ]) ]),
+					E('div', { 'class': 'abc-field' }, [
+						E('label', {}, [ _('Router Name') ]),
+						E('div', { 'class': 'abc-pw' }, [ inHost, E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetHost(inHost.value).then((r) => {
+							if (!r?.ok) return this.toast(r?.error || _('Invalid name.'), false);
+							this.toast(_('Router name saved.'), true); this.refreshAll();
+						}) }, [ ic('check'), _('Save') ]) ])
+					]),
+					E('div', { 'class': 'abr-sys-acts' }, [
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => callRestartWifi().then(() => this.toast(_('Reloading Wi-Fi…'), true)) }, [ ic('wifi'), _('Restart Wi-Fi') ]),
+						E('button', { 'type': 'button', 'class': 'btn cbi-button-negative abr-danger-btn', 'click': () => {
+							if (!window.confirm(_('Reboot the router now?'))) return;
+							callReboot().then(() => this.toast(_('Router is rebooting…'), true));
+						} }, [ ic('power'), _('Reboot') ])
+					])
+				])
+			]),
+			E('div', { 'class': 'abc-card abc-info-card' }, [
+				E('div', { 'class': 'abc-card-h' }, [
+					E('div', { 'class': 'abc-card-t' }, [ ic('layers'), E('strong', {}, [ _('Need Advanced Settings?') ]) ]),
+					E('button', { 'type': 'button', 'class': 'abs-pill-btn primary', 'click': () => window.absnetSetUiMode && window.absnetSetUiMode('advanced') }, [ ic('layers'), _('Switch to Advanced Mode') ])
+				]),
+				E('p', { 'class': 'abc-info-p', 'style': 'margin:0' }, [ _('Simple mode keeps only everyday settings visible. Switch to Advanced mode for port forwarding, VLANs, TR-069, optical power, VPN, diagnostics, firewall, and full firmware tools.') ])
+			])
+		]);
 	},
 
 	/* ==================== OVERVIEW ==================== */

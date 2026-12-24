@@ -140,7 +140,7 @@ return view.extend({
 			this.handleSave = null;
 			this.handleSaveApply = null;
 			this.handleReset = null;
-			return rootpanel.render(args[1]);
+			return rootpanel.render(args[1], 'simple');
 		}
 		const [ , snap, st, periods, interval, chanai, upd, lat, protos, sqm, isp, devIcons, certs ] = args;
 		this.certs = certs || [];
