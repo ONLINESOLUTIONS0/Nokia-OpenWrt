@@ -458,14 +458,14 @@ return baseclass.extend({
 					E('span', { 'class': 'abs-tline ok' }),
 					tnode('wifi', _('Wi-Fi'), primaryWf ? primaryWf.ssid : _('Off'), wfList.some((w) => w.enabled) ? 'ok' : '', () => this.go('wifi')),
 					E('span', { 'class': 'abs-tline ok' }),
-					tnode('monitor-smartphone', _('%d Devices').format(clients.length), _('%d Wi-Fi · %d wired').format(wifiCnt, wiredCnt), clients.length ? 'ok' : '', () => this.go('devices'))
+					tnode('monitor-smartphone', clients.length == 1 ? _('1 Device') : _('%d Devices').format(clients.length), _('%d Wi-Fi · %d wired').format(wifiCnt, wiredCnt), clients.length ? 'ok' : '', () => this.go('devices'))
 				])
 			]),
 			E('div', { 'class': 'abs-kpi-grid' }, [
 				E('button', { 'type': 'button', 'class': `abs-kpi abc-kpibtn tone-${online ? 'green' : 'red'}`, 'click': () => this.go('internet') }, [
 					E('div', { 'class': 'abs-kpi-top' }, [ E('span', { 'class': 'abs-kpi-ic' }, [ ic('globe') ]), E('span', { 'class': 'abs-kpi-lbl' }, [ _('Internet') ]) ]),
 					E('div', { 'class': 'abs-kpi-val' }, [ online ? _('Online') : _('Offline') ]),
-					E('div', { 'class': 'abs-kpi-sub' }, [ online ? (ws.ip || _('Connected')) : _('Disconnected') ])
+					E('div', { 'class': 'abs-kpi-sub' }, [ online ? (ws.ip || _('Connected')) : (ws.reason || _('Disconnected')) ])
 				]),
 				E('button', { 'type': 'button', 'class': 'abs-kpi abc-kpibtn tone-blue', 'click': () => this.go('wifi') }, [
 					E('div', { 'class': 'abs-kpi-top' }, [ E('span', { 'class': 'abs-kpi-ic' }, [ ic('wifi') ]), E('span', { 'class': 'abs-kpi-lbl' }, [ _('Wi-Fi') ]) ]),
@@ -582,7 +582,7 @@ return baseclass.extend({
 						ic('globe'),
 						E('div', {}, [
 							E('strong', {}, [ isLan1 ? _('Ethernet Internet (LAN 1)') : _('Fiber Internet (PON)') ]),
-							E('small', { 'class': 'abc-card-sub' }, [ cur.up ? _('Connected · %s').format(cur.ip || '-') : _('Not connected') ])
+							E('small', { 'class': 'abc-card-sub' }, [ cur.up ? _('Connected · %s').format(cur.ip || '-') : (cur.reason || _('Not connected')) ])
 						])
 					]),
 					E('div', { 'class': 'abc-seg' }, [
@@ -945,7 +945,7 @@ return baseclass.extend({
 						kvRow(_('Model'), sys.model || 'Nokia G-2425G'),
 						kvRow(_('Primary Wi-Fi'), primaryWf ? primaryWf.ssid : _('Off')),
 						kvRow(_('Boot Slot'), `${slotName} · ${slotState}`),
-						kvRow(_('TR-069 / ACS'), (this.d.tr069?.mode == 'disabled') ? _('Disabled') : _('Active'))
+						kvRow(_('TR-069 / ACS'), (this.d.tr069?.mode == 'disabled') ? _('Disabled') : (online ? _('Enabled · Running') : _('Enabled · Offline')))
 					])
 				])
 			])
@@ -985,7 +985,7 @@ return baseclass.extend({
 							kvRow(_('Boot Slot'), `${slotName} · ${slotState}`),
 							kvRow(_('Uptime'), fmtUptime(sys.uptime)),
 							kvRow(_('CPU Load (1m)'), sys.load || '0.00'),
-							kvRow(_('Memory Usage'), `${sys.mem_used_mb || 0} / ${sys.mem_total_mb || 0} MB (${sys.mem_pct || 0}%)`),
+							kvRow(_('Memory Usage'), `${sys.mem_used_mb || 0} / ${sys.mem_total_mb || 0} MB (${sys.mem_pct || 0}% · ${sys.mem_avail_mb ?? 0} MB free)`),
 							kvRow(_('Overlay Storage'), `${fmtKb(ov.avail_kb)} free / ${fmtKb(ov.size_kb)}`),
 							kvRow(_('Connected Clients'), String((this.d.clients || []).length))
 						])

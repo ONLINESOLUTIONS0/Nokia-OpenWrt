@@ -44,6 +44,8 @@
 const callHealth = rpc.declare({ object: 'cortex.health', method: 'status', expect: { '': {} } });
 /* SSL certificates of the Dynamic DNS names (Settings › Internet) */
 const callCerts = rpc.declare({ object: 'cortex.wan', method: 'certs', expect: { certs: [] } });
+/* GPON ONU registration state so static pon0 interfaces never falsely show Online in O1 */
+const callGpon = rpc.declare({ object: 'cortex.gpon', method: 'status', expect: { '': {} } });
 /* STREAM: cortex-live's period until its first sample names it (older routers do not) */
 const LIVE = 500, STREAM = 250, SPAN = 20000;
 /* Internet uptime at least this share of latency probes answered (percent) is healthy */
@@ -98,7 +100,8 @@ return view.extend({
 			cfgs.then((h) => h.indexOf('sqm') >= 0 || null),
 			data.isp(null), L.resolveDefault(data.deviceIcons(), false),
 			cfgs.then((h) => h.indexOf('ddns') >= 0 ? L.resolveDefault(callCerts(), []) : []),
-			data.loadCss('dash') ]);
+			data.loadCss('dash'),
+			L.resolveDefault(callGpon(), null) ]);
 	},
 
 	/* the Phone Calls widget's data, only while it is shown; redraws on a change */
@@ -142,7 +145,8 @@ return view.extend({
 			this.handleReset = null;
 			return rootpanel.render(args[1], 'simple');
 		}
-		const [ , snap, st, periods, interval, chanai, upd, lat, protos, sqm, isp, devIcons, certs ] = args;
+		const [ , snap, st, periods, interval, chanai, upd, lat, protos, sqm, isp, devIcons, certs, , gpon ] = args;
+		this.gpon = gpon || null;
 		this.certs = certs || [];
 		this.snap = snap;
 		this.isp = isp;
@@ -815,6 +819,24 @@ return view.extend({
 		]));
 	},
 
+	/* Gate raw netifd 'up' against physical GPON O5 state (pon0) and Ethernet link carrier (lan1-4) */
+	realUplink(s, ui) {
+		if (!ui) return { iface: null, reason: '' };
+		const dev = ui.device || ui.l3_device || '';
+		if (s.uplink?.kind == 'fibre' || /^pon0(?:\.|$)/.test(dev)) {
+			const st = this.gpon?.onu_state || this.gpon?.onu?.state || '';
+			if (st && st != 'O5')
+				return { iface: null, reason: _('ONU %s · Waiting for OLT').format(st) };
+		}
+		const lm = /^(lan[1-4])(?:\.|$)/.exec(dev);
+		if (lm) {
+			const p = (s.ports || []).find((x) => x.device == lm[1] || x.name == lm[1]);
+			if (p && !p.up)
+				return { iface: null, reason: _('Cable Disconnected') };
+		}
+		return { iface: ui, reason: '' };
+	},
+
 	/* the 11.1 console: identity, gateway, uptime, firmware, uplink, usage, throughput */
 	draw() {
 		const s = this.snap;
@@ -823,7 +845,8 @@ return view.extend({
 		const aps = s.radios.filter((r) => !r.disabled).length;
 		const usage = s.clients.reduce((n, c) => n + (c.rx_bytes || 0) + (c.tx_bytes || 0), 0);
 		const haveNlbw = s.clients.some((c) => c.rx_bytes != null);
-		const ui = s.uplink?.iface;
+		const real = this.realUplink(s, s.uplink?.iface);
+		const ui = real.iface;
 		const ip4 = (ui?.['ipv4-address'] || [])[0]?.address;
 		const ip6 = this.uplinkIp6(s, ui);
 		const since = this.periodStart ? new Date(this.periodStart).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null;
@@ -852,7 +875,7 @@ return view.extend({
 				five ? E('span', { 'class': `u-wspeed-w dfs${dfs ? '' : ' na'}`, 'data-tip': dfs ? _('DFS channels in use') : _('DFS channels are not available on this radio') }, [ 'DFS' ]) : '' ]);
 		};
 
-		this.drawHero(s, b, online, aps, ui, ip4, isp, u, owRev);
+		this.drawHero(s, b, online, aps, ui, ip4, isp, u, owRev, real.reason);
 
 		dom.content(this.console, [
 			E('section', { 'class': 'u-box u-console' }, [
@@ -910,7 +933,7 @@ return view.extend({
 	},
 
 	/* Flagship ABSNet CPE overview hero: live status banner, visual network map, 4 KPI cards & quick actions */
-	drawHero(s, b, online, aps, ui, ip4, isp, u, owRev) {
+	drawHero(s, b, online, aps, ui, ip4, isp, u, owRev, downReason) {
 		if (!this.cpeHero) return;
 
 		const isOnline = !!ui;
@@ -918,7 +941,7 @@ return view.extend({
 		const stateCls = isOnline ? 'ok' : isBridge ? 'bridge' : 'off';
 		const stateTitle = isOnline ? _('Internet Connected') : isBridge ? _('Bridge Mode Active') : _('No Internet Connection');
 		const upLbl = isOnline ? (isp ? isp.name : (s.uplink?.kind == 'fibre' ? _('GPON Fibre') : upName(s.uplink))) :
-			isBridge ? data.bridgeText(s.bridge) : _('Check WAN cable or Internet settings');
+			isBridge ? data.bridgeText(s.bridge) : (downReason || _('Check WAN cable or Internet settings'));
 		const lanIp = (s.lan?.['ipv4-address'] || [])[0]?.address || '192.168.1.254';
 		const portsUp = s.ports.filter((p) => p.up).length;
 		const portsTot = s.ports.length || 4;

@@ -120,6 +120,7 @@ function read_mem() {
 	return {
 		total_mb: int(tot / 1024),
 		used_mb: int(used / 1024),
+		avail_mb: int(avail / 1024),
 		pct: tot > 0 ? int((used * 100) / tot) : 0
 	};
 }
@@ -260,6 +261,58 @@ function read_wifi_macs() {
 	}
 	ph.close();
 	return macs;
+}
+
+function read_clients(acc) {
+	const leases = read_leases();
+	const wmacs = read_wifi_macs();
+	const by_mac = {};
+	for (let l in leases) by_mac[l.mac] = l;
+	const live_macs = {};
+	const order = [];
+	const ph = popen('ip -4 neigh show dev br-lan 2>/dev/null', 'r');
+	if (ph) {
+		for (let line = ph.read('line'); length(line); line = ph.read('line')) {
+			const m = match(trim(line), /^([0-9.]+)[ \t]+lladdr[ \t]+([0-9a-fA-F:]{17})[ \t]+([A-Z]+)/);
+			if (!m) continue;
+			const ip = m[1], mac = lc(m[2]), st = m[3];
+			if (st != 'REACHABLE' && st != 'DELAY' && st != 'PROBE') continue;
+			live_macs[mac] = ip;
+			push(order, mac);
+		}
+		ph.close();
+	}
+	for (let mac in keys(wmacs)) {
+		if (!live_macs[mac]) {
+			live_macs[mac] = by_mac[mac]?.ip ?? '-';
+			push(order, mac);
+		}
+	}
+	const bset = {}, wset = {};
+	for (let m in (acc?.blacklist ?? [])) bset[m] = true;
+	for (let m in (acc?.whitelist ?? [])) wset[m] = true;
+	const out = [];
+	const seen = {};
+	for (let mac in order) {
+		if (seen[mac]) continue;
+		seen[mac] = true;
+		const wm = wmacs[mac];
+		const l = by_mac[mac];
+		const ip = live_macs[mac] || (l ? l.ip : '-');
+		const mu = uc(mac);
+		const blocked = (acc?.mode == 'whitelist') ? !wset[mu] : !!bset[mu];
+		push(out, {
+			hostname: (l && length(l.hostname)) ? l.hostname : (ip != '-' ? ip : mu),
+			ip,
+			mac: mu,
+			type: wm ? 'wifi' : 'wired',
+			signal: wm ? wm.signal : null,
+			blacklisted: !!bset[mu],
+			whitelisted: !!wset[mu],
+			blocked
+		});
+	}
+	return out;
 }
 
 function read_ifaces_live(opt) {
@@ -597,28 +650,13 @@ const methods = {
 					allow_ping = (r.target == 'ACCEPT' && r.enabled != '0');
 			});
 
-			const leases = read_leases();
-			const wmacs = read_wifi_macs();
 			const acc = read_access();
-			const bset = {}, wset = {};
-			for (let m in acc.blacklist) bset[m] = true;
-			for (let m in acc.whitelist) wset[m] = true;
-			const clients = [];
-			for (let l in leases) {
-				const wm = wmacs[l.mac];
-				const mu = uc(l.mac);
-				const blocked = (acc.mode == 'whitelist') ? !wset[mu] : !!bset[mu];
-				push(clients, {
-					hostname: l.hostname || l.ip,
-					ip: l.ip,
-					mac: mu,
-					type: wm ? 'wifi' : 'wired',
-					signal: wm ? wm.signal : null,
-					blacklisted: !!bset[mu],
-					whitelisted: !!wset[mu],
-					blocked
-				});
-			}
+			const clients = read_clients(acc);
+			const ph_cw = popen('pidof easycwmpd >/dev/null 2>&1', 'r');
+			const tr_running = ph_cw ? (ph_cw.close() == 0) : false;
+			const primary_wan = filter(wan_rows, (r) => r.iface == 'wan')[0] ?? wan_rows[0];
+			const wan_reason = wan_info.wan_up ? ''
+				: (primary_wan ? (primary_wan.reason || 'Disconnected') : 'No WAN configured');
 
 			const lan_cfg = get_lan_cfg(un, ud);
 			const db = udb.get_all('dropbear', 'main') ?? {};
@@ -645,6 +683,7 @@ const methods = {
 					load: read_load(),
 					mem_pct: mem.pct,
 					mem_used_mb: mem.used_mb,
+					mem_avail_mb: mem.avail_mb,
 					mem_total_mb: mem.total_mb,
 					overlay: read_overlay_df()
 				},
@@ -657,6 +696,7 @@ const methods = {
 					dns: wan_info.wan_dns,
 					proto: wan_info.wan_proto,
 					iface: wan_info.wan_iface,
+					reason: wan_reason,
 					pon: wan_info.live['wan'] ?? { up: false, ip: null, onu_state: optical.onu_state },
 					eth: wan_info.live['wan2'] ?? { up: false, ip: null }
 				},
@@ -679,6 +719,7 @@ const methods = {
 				clients,
 				tr069: {
 					mode: `${cw_main.mode ?? 'provision'}`,
+					running: tr_running,
 					url: `${cw_acs.url ?? ''}`,
 					username: `${cw_acs.username ?? ''}`,
 					periodic_enable: cw_acs.periodic_enable != '0',
@@ -1335,13 +1376,13 @@ const methods = {
 	allow_all_current: {
 		call: function() {
 			const acc = read_access();
-			const leases = read_leases();
+			const cur_clients = read_clients(acc);
 			const wl = acc.whitelist;
 			const seen = {};
 			for (let m in wl) seen[m] = true;
 			let added = 0;
-			for (let l in leases) {
-				const nm = norm_mac(l.mac);
+			for (let cl in cur_clients) {
+				const nm = norm_mac(cl.mac);
 				if (valid_mac(nm) && !seen[nm]) {
 					seen[nm] = true;
 					push(wl, nm);
