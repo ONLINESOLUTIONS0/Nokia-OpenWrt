@@ -443,7 +443,7 @@ return baseclass.extend({
 		useStyles();
 
 		if (!st)
-			return E('p', { 'class': 'u-muted' }, [ _('The update service (cortex-update) is not installed.') ]);
+			return E('p', { 'class': 'u-muted' }, [ _('The firmware update service is not installed.') ]);
 
 		const dev = isDev(st);
 		const kv = (k, v) => E('div', { 'class': 'u-kv' }, [ E('span', {}, [ k ]), E('span', {}, Array.isArray(v) ? v : [ v ]) ]);

@@ -220,7 +220,7 @@ return view.extend({
 		};
 
 		return [
-			this.row(_('Automatic Backups'), E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': _('OpenWrt keeps no automatic configuration backups.') }, [
+			this.row(_('Automatic Backups'), E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': _('Automatic scheduled backups are not enabled.') }, [
 				E('input', { 'type': 'checkbox', 'disabled': '' }), E('span', { 'class': 'u-muted' }, [ _('Off') ]) ])),
 			this.row(_('Backup Files'), E('div', { 'class': 'u-bk-col' }, [
 				this.link(null, _('Download Backup'), { click: download }),
@@ -290,7 +290,7 @@ return view.extend({
 			this.row(_('LED / Screen'), this.link(null, leds ? _('LEDs: %d configured').format(leds) : _('LED Configuration'), { href: L.url('admin/system/leds') })),
 			this.row(_('More'), E('div', { 'class': 'u-bk-col' }, [
 				this.link(null, _('Scheduled Tasks'), { href: L.url('admin/system/crontab') }),
-				this.link(null, _('All system settings (LuCI)'), { href: L.url('admin/system/system') })
+				this.link(null, _('All system settings'), { href: L.url('admin/system/system') })
 			]))
 		];
 	},

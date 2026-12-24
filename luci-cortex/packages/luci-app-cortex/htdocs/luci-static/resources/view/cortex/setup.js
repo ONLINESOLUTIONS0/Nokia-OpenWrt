@@ -216,7 +216,7 @@ return view.extend({
 			   still only on the radios, so fall back to the first radio's */
 			country: uci.get(...voice.countrySel(this.vs)) || this.radios.map((d) => d.country).filter(Boolean)[0] || '',
 			zonename: sys.zonename || 'UTC',
-			hostname: sys.hostname || 'OpenWrt',
+			hostname: sys.hostname || 'ABSNet-G2425G',
 			wan: w,
 			wport: wport || '',
 			wvid: wvid || '',

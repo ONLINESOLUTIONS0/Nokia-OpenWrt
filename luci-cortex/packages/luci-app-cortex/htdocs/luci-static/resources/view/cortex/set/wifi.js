@@ -224,7 +224,7 @@ return view.extend({
 			devs.length ? _('No WiFi networks yet.') : _('This router has no WiFi radios.')), [ devs.length && [ _('Create New'), () => this.edit(null) ], devs.some((d) => d.band == '2g') && [ _('Create IoT Network'), () => this.edit(null, 'iot') ], [ _('Manage'), L.url('admin/network/wireless') ] ].filter(Boolean)),
 			devs.length ? this.plan(devs) : '',
 			devs.length ? this.globals(devs) : '',
-			set.links([ [ _('Advanced WiFi settings (LuCI)'), L.url('admin/network/wireless') ] ])
+			set.links([ [ _('Advanced Wi-Fi settings'), L.url('admin/network/wireless') ] ])
 		]);
 	},
 

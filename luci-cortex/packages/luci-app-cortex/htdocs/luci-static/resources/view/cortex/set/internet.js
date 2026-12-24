@@ -296,7 +296,7 @@ return view.extend({
 			/* internet latency targets (package cortex-latency): applied at once, no Save & Apply */
 			this.lat ? E('div', { 'id': 'u-latency' }, set.box(_('Internet Latency'), 'activity',
 				latency.settings(set, this.lat), [ [ _('Dashboard'), L.url('admin/dashboard') ] ], 'internet-latency')) : '',
-			set.links([ [ _('Interfaces (LuCI)'), L.url('admin/network/network') ], [ _('Diagnostics (LuCI)'), L.url('admin/network/diagnostics') ] ])
+			set.links([ [ _('Advanced Interfaces'), L.url('admin/network/network') ], [ _('Network Diagnostics'), L.url('admin/network/diagnostics') ] ])
 		]);
 		const fold = E('button', { 'type': 'button', 'class': 'u-fold', 'aria-expanded': String(advanced), 'click': (ev) => {
 			this.advanced = adv.hidden;

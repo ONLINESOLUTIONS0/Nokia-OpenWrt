@@ -290,7 +290,7 @@ return view.extend({
 		const off = (label, on, tip) => E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': tip }, [
 			E('input', { 'type': 'radio', 'disabled': '', 'checked': on ? '' : null }), E('span', {}, [ label ]) ]);
 		const field = (label, body) => E('div', { 'class': 'u-pfield' }, [ E('span', { 'class': 'u-pfield-l' }, [ label ]), body ]);
-		const noState = _('Disabling a port is not available here; unplug the cable or change the device in Advanced (LuCI).');
+		const noState = _('Disabling a port is not available here; unplug the cable or change the device in Advanced Settings.');
 
 		return [
 			cui.section(null, [
@@ -305,7 +305,7 @@ return view.extend({
 				E('label', { 'class': 'u-check u-fdis', 'data-tip': _('Link speed is always negotiated on this router.') }, [
 					E('input', { 'type': 'checkbox', 'disabled': '', 'checked': '' }), E('span', {}, [ _('Auto Negotiate Link Speed') ]) ])
 			], { cls: 'u-psec-form' }),
-			cui.section(_('Advanced'), [ cui.note(_('Interface and device options for this port are in Advanced (LuCI).')),
+			cui.section(_('Advanced'), [ cui.note(_('Interface and device options for this port are in Advanced Settings.')),
 				E('div', { 'class': 'u-actions' }, [
 					E('a', { 'class': 'btn u-pact', 'href': L.url('admin/network/network') }, [ _('Interfaces') ]),
 					E('a', { 'class': 'btn u-pact', 'href': L.url('admin/network/network') + '#devices' }, [ _('Devices') ])

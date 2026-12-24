@@ -188,7 +188,7 @@ const MODE_TEXT = { off: _('Off'), 'voice-only': _('Voice only'), provision: _('
 const POLICY_TEXT = { provision: _('VoIP, Internet and IPTV settings only (recommended)'), 'voice-only': _('Phone service only, refuse everything else'),
 	full: _('Everything (standard TR-069)') };
 /* identity.source: where the identity the ACS sees comes from */
-const ID_TEXT = { ri: _('Factory record'), manual: _('Manual'), openwrt: 'OpenWrt' };
+const ID_TEXT = { ri: _('Factory record'), manual: _('Manual'), openwrt: 'ABSNet OS' };
 const CATS = { voice: _('VoIP'), wan: _('Internet (WAN)'), iptv: _('IPTV'), wifi: _('WiFi'), lan: _('LAN'), firewall: _('Firewall and remote access'),
 	mgmt: _('Management server'), security: _('Passwords and accounts'), time: _('Time'), device: _('Device'), routing: _('Routing'), qos: _('QoS'),
 	ddns: _('Dynamic DNS'), diagnostics: _('Diagnostics'), firmware: _('Firmware'), config: _('Configuration file'), other: _('Other') };

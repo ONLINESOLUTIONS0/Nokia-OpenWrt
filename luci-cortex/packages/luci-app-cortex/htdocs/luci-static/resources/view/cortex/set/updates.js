@@ -41,7 +41,7 @@ return view.extend({
 		const st = this.st;
 
 		if (!st)
-			return dom.content(this.root, set.box(null, null, [ set.info(_('The update service (cortex-update) is not installed, so this router cannot look for new firmware. Install firmware by hand under System › Backup / Flash Firmware.')),
+			return dom.content(this.root, set.box(null, null, [ set.info(_('The firmware update service is not installed, so this router cannot check automatically. Install firmware manually under System › Backup / Flash Firmware.')),
 				set.links([ [ _('Backup / Flash Firmware'), L.url('admin/system/flash') ] ]) ]));
 
 		const dev = upd.isDev(st);

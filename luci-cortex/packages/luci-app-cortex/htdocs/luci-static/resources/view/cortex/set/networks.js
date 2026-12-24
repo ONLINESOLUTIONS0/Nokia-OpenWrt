@@ -141,9 +141,9 @@ return view.extend({
 			this.globals(),
 			set.links([
 				vm ? [ _('Manage port VLAN assignments'), L.url('admin/ports') ] : null,
-				[ _('Interfaces (LuCI)'), L.url('admin/network/network') ],
-				[ _('DHCP and DNS (LuCI)'), L.url('admin/network/dhcp') ],
-				[ _('Routing (LuCI)'), L.url('admin/network/routes') ]
+				[ _('Advanced Interfaces'), L.url('admin/network/network') ],
+				[ _('DHCP and DNS Settings'), L.url('admin/network/dhcp') ],
+				[ _('Static Routes'), L.url('admin/network/routes') ]
 			])
 		]);
 	},
@@ -176,14 +176,14 @@ return view.extend({
 				_('mDNS reflection between networks is not installed in this firmware.'))),
 			row(_('IGMP Snooping'), check(br.igmp_snooping == '1', _('Change it in the LAN network editor, under Advanced.'),
 				br.igmp_snooping == '1' ? _('On for the LAN bridge') : _('Off for the LAN bridge'))),
-			row(_('Network Lists'), link(_('Create New'), null, _('Network lists are not available; use firewall IP sets in Advanced (LuCI).'))),
+			row(_('Network Lists'), link(_('Create New'), null, _('Network lists are not available; use firewall IP sets in Advanced Settings.'))),
 			row(_('RADIUS Servers'), E('div', {}, [
 				set.table([ [ _('Name'), () => '-' ], [ _('Authentication'), () => '-' ], [ _('Accounting'), () => '-' ] ], []),
 				E('div', { 'class': 'u-sempty u-nw-none' }, [ _('No RADIUS servers. This firmware has no RADIUS service.') ]),
 				E('div', { 'class': 'u-slinks' }, [ link(_('Create New'), null, _('This firmware has no RADIUS service.')), link(_('Local Credentials'), null, _('This firmware has no RADIUS service.')) ]) ])),
 			E('div', { 'class': 'u-fhead' }, [ _('Global Switch Settings') ]),
 			row(_('Spanning Tree Protocol'), radio('nw-stp', [ [ 'stp', _('STP') ], [ 'rstp', _('RSTP') ], [ 'off', _('Disabled') ] ], stp,
-				_('Spanning tree is a property of the LAN bridge device; change it in Advanced (LuCI) › Interfaces › Devices.'))),
+				_('Spanning tree is a property of the LAN bridge device; change it in Advanced Settings › Interfaces › Devices.'))),
 			row(_('Rogue DHCP Server Detection'), check(false, _('Rogue DHCP detection is not available in this firmware.'))),
 			row(_('Jumbo Frames'), check(+(br.mtu || 1500) > 1500, _('Set the LAN bridge MTU on Devices › Settings.'), br.mtu ? `MTU ${br.mtu}` : 'MTU 1500')),
 			row(_('802.1X Control'), check(false, _('802.1X port authentication is not available in this firmware.'))),

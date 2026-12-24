@@ -195,7 +195,7 @@ return view.extend({
 				pick('external-link', _('Port Forward'), () => this.editFwd(null)),
 				pick('globe', _('DNS Record'), () => this.editDns(null)),
 				pick('route', _('Static Route'), () => location.href = `${L.url('admin/settings/policy/routing')}#new`),
-				pick('arrow-down-up', _('NAT Rule (LuCI)'), () => location.href = L.url('admin/network/firewall/snats'))
+				pick('arrow-down-up', _('NAT Rule'), () => location.href = L.url('admin/network/firewall/snats'))
 			]),
 			E('div', { 'class': 'right' }, [ E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]) ])
 		]);

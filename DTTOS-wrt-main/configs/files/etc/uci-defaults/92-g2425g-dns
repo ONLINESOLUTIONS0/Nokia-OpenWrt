@@ -34,6 +34,7 @@ if [ -f /etc/config/https-dns-proxy ]; then
 	uci set https-dns-proxy.config.canary_domains_icloud=0
 	uci set https-dns-proxy.config.force_ip_family=auto
 	uci commit https-dns-proxy
-	/etc/init.d/https-dns-proxy enable
+	/etc/init.d/https-dns-proxy disable
+	/etc/init.d/https-dns-proxy stop 2>/dev/null || true
 fi
 exit 0

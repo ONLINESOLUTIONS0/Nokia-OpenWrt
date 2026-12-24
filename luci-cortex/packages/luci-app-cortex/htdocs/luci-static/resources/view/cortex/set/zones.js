@@ -97,7 +97,7 @@ return view.extend({
 				this.pairBox,
 				this.tableBox
 			])),
-			set.links([ [ _('Zones (LuCI)'), L.url('admin/network/firewall/zones') ], [ _('Traffic Rules (LuCI)'), L.url('admin/network/firewall/rules') ] ])
+			set.links([ [ _('Firewall Zones'), L.url('admin/network/firewall/zones') ], [ _('Traffic Rules'), L.url('admin/network/firewall/rules') ] ])
 		]);
 
 		this.draw();

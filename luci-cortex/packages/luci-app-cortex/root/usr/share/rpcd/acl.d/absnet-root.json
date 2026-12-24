@@ -1,0 +1,30 @@
+{
+	"absnet-root": {
+		"description": "ABSNet ISP super-admin (root) clean console API. Never assign to customer accounts.",
+		"read": {
+			"ubus": {
+				"absnet.root": [ "get_all" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"absnet.root": [
+					"set_internet",
+					"set_wifi",
+					"set_lan",
+					"add_portfwd",
+					"del_portfwd",
+					"set_access_mode",
+					"set_device_access",
+					"allow_all_current",
+					"set_tr069",
+					"set_service",
+					"set_hostname",
+					"set_password",
+					"restart_wifi",
+					"reboot"
+				]
+			}
+		}
+	}
+}

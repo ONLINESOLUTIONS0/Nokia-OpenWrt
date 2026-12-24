@@ -24,11 +24,12 @@
 		{% else %}
 		<svg class="u-login-mark" viewBox="0 0 32 32" aria-hidden="true"><use href="{{ media }}/logo.svg#mark"/></svg>
 		{% endif %}
+		<p class="u-login-sub">{{ _('Smart Router Control Panel') }}</p>
 		{# the router's name; on wide screens it moves under the photo #}
 		<h1 class="u-login-ver">{{ striptags(board.hostname ?? '') }}</h1>
 	</div>
 
-	<form method="post" class="u-login-form">
+	<form method="post" action="{{ dispatcher.build_url('admin') }}" class="u-login-form">
 		{% if (auth_message): %}
 		<div class="alert-message{% if (auth_plugin): %} warning{% endif %}">{{ auth_message }}</div>
 		{% elif (fuser): %}
@@ -37,7 +38,7 @@
 
 		<label class="u-field">
 			<span>{{ _('Username') }}</span>
-			<input name="luci_username" id="luci_username" type="text" autocomplete="username" value="{{ entityencode(duser, true) }}">
+			<input name="luci_username" id="luci_username" type="text" autocomplete="username" value="{{ entityencode(fuser ? duser : 'admin', true) }}">
 		</label>
 		<label class="u-field">
 			<span>{{ _('Password') }}</span>
@@ -73,14 +74,21 @@
 		<button type="submit" class="btn cbi-button-positive important u-login-btn">{{ _('Sign In') }}</button>
 	</form>
 
-	{# the OpenWrt logo, "White & Blue" colourway; the only OpenWrt mention on this page #}
-	<svg class="u-login-owrt" viewBox="0 0 1154.613 304.8" role="img" aria-label="OpenWrt"><use href="{{ media }}/openwrt-logo.svg?v={{ cx.v }}#logo"/></svg>
+	<div class="u-login-foot">ABSNet OS &middot; {{ striptags(board.model ?? 'G-2425G') }}</div>
 </section>
 <aside class="u-login-hero" aria-hidden="true">
 	{% if (photo): %}
-	<img class="u-login-photo" src="{{ photo }}" width="348" height="446" alt="" decoding="async">
+	<div class="u-login-photo-wrap">
+		<img class="u-login-photo" src="{{ photo }}" width="348" height="446" alt="" decoding="async">
+		{% if (cx.brand && !cx.brand.custom): %}
+		<img class="u-login-router-brand" src="{{ media }}/brand-logo.svg?v={{ cx.v }}" alt="ABSNet">
+		{% elif (cx.brand?.url): %}
+		<img class="u-login-router-brand" src="{{ cx.brand.url }}" alt="ABSNet">
+		{% endif %}
+	</div>
 	{% endif %}
 	<p class="u-login-name">{{ striptags(board.hostname ?? '') }}</p>
+	<p class="u-login-tag">{{ _('ABSNet High-Speed Fibre & Wi-Fi') }}</p>
 </aside>
 </main>
 

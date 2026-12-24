@@ -113,7 +113,7 @@ return view.extend({
 				E('span', {}, [ _('Firmware for this router is managed under Settings › Updates.'), ' ',
 					E('a', { 'href': L.url('admin/settings/updates') }, [ _('Open') ]) ]) ]),
 			cui.toggle(_('Sort by Topology'), false, (on) => { this.topo = on; this.draw(); }),
-			cui.toggle(_('Bulk Update Management'), false, null, _('UniFi update management is not available on OpenWrt.')),
+			cui.toggle(_('Bulk Update Management'), false, null, _('Central bulk updates are managed from ABSNet ACS.')),
 			this.groupsBox,
 			this.rangeBox,
 			cui.links([
@@ -175,7 +175,7 @@ return view.extend({
 			type: _('Gateway'),
 			name: b.hostname || '?',
 			model: b.model,
-			app: b.release ? `${b.release.distribution} ${b.release.version}` : 'OpenWrt',
+			app: 'ABSNet OS',
 			version: b.release ? b.release.description : null,
 			ip: lan ? (lan['ipv4-address'] || [])[0]?.address : null,
 			uplink: gw ? [ gw.via, gw.tech ].filter(Boolean).join(' ') :

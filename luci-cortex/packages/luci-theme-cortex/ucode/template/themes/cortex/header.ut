@@ -14,7 +14,7 @@
 	const docroot = http.getenv('DOCUMENT_ROOT') || '/www';
 	let cxsum = 0;
 
-	for (let f in [ `${media}/cascade.css`, `${media}/icons.svg`, `${media}/logo.svg`, `${media}/brand-logo.svg`, `${media}/brand-logo-dark.svg`, `${media}/favicon.svg`, `${resource}/menu-cortex.js` ]) {
+	for (let f in [ `${media}/cascade.css`, `${media}/absnet-modern.css`, `${media}/icons.svg`, `${media}/logo.svg`, `${media}/brand-logo.svg`, `${media}/brand-logo-dark.svg`, `${media}/favicon.svg`, `${resource}/menu-cortex.js` ]) {
 		const st = fs.stat(docroot + f);
 		if (st) cxsum += st.mtime + st.size;
 	}
@@ -194,8 +194,21 @@
 					try { pref ? localStorage.setItem('cortex.mode', pref) : localStorage.removeItem('cortex.mode'); } catch (e) {}
 					apply();
 				};
+				function applyUi() {
+					var um = null;
+					try { um = localStorage.getItem('absnet.uimode'); } catch (e) {}
+					if (um !== 'advanced') um = 'simple';
+					root.setAttribute('data-absnet-mode', um);
+				}
+				window.absnetSetUiMode = function(um) {
+					um = (um === 'advanced') ? 'advanced' : 'simple';
+					try { localStorage.setItem('absnet.uimode', um); } catch (e) {}
+					root.setAttribute('data-absnet-mode', um);
+					if (typeof window.absnetOnUiMode === 'function') window.absnetOnUiMode(um);
+				};
 				mq.addEventListener('change', apply);
 				apply();
+				applyUi();
 			})();
 		</script>
 		{#- luci.js takes base URL and module version (the ?v= used by every
@@ -300,6 +313,7 @@
 		</script>
 		<link rel="preload" href="{{ media }}/fonts/GoogleSans-Latin.woff2?v=14.000" as="font" type="font/woff2" crossorigin>
 		<link rel="stylesheet" href="{{ media }}/cascade.css?v={{ cxv }}">
+		<link rel="stylesheet" href="{{ media }}/absnet-modern.css?v={{ cxv }}">
 		{% if (cxfav?.type == 'file'): %}
 		<link rel="icon" href="{{ replace(media, /\/[^\/]*$/, '') }}/{{ cxcustom }}/favicon.svg?v={{ cxfav.mtime }}" sizes="any">
 		{% else %}
@@ -322,7 +336,10 @@
 			{% if (CX_FRAME == 'classic'): %}
 			{#- 10.6 classic: ABSNet brand tile, then full-colour wordmark (light/dark)
 			    or an uploaded custom logo, and the router's name. -#}
-			<a class="u-brand" href="{{ url('admin') }}" aria-label="{{ _('Dashboard') }}">
+			<button type="button" id="u-burger" class="u-iconbtn u-burger" aria-label="{{ _('Menu') }}" aria-expanded="false">
+				<svg class="cx-icon" aria-hidden="true"><use href="{{ media }}/icons.svg?v={{ cxv }}#i-menu"/></svg>
+			</button>
+			<a class="u-brand" href="{{ url('admin') }}" aria-label="{{ _('Status') }}">
 				<svg viewBox="0 0 32 32" aria-hidden="true"><use href="{{ media }}/logo.svg?v={{ cxv }}#glyph"/></svg>
 			</a>
 			<span class="u-appname" title="{{ striptags(boardinfo.model ?? '') }}">
@@ -336,6 +353,11 @@
 				{% endif %}
 				<span class="u-appname-t">{{ striptags(hostname) }}</span>
 			</span>
+			<div id="u-uimode" class="abs-mode-switch" role="group" aria-label="{{ _('View mode') }}">
+				<button type="button" data-uimode="simple" aria-pressed="true">{{ _('Simple') }}</button>
+				<button type="button" data-uimode="advanced" aria-pressed="false">{{ _('Advanced') }}</button>
+			</div>
+			<a id="abs-hdr-net" class="abs-hdr-net" href="{{ url('admin/settings/internet') }}" hidden></a>
 			{% endif %}
 			<div id="indicators"></div>
 			{#- no root password: a link in the top bar instead of a banner over
@@ -365,15 +387,16 @@
 					<button type="button" data-mode="dark">{{ _('Dark') }}</button>
 					<button type="button" data-mode="auto">{{ _('System') }}</button>
 				</div>
-				{% if (dispatcher.lookup('admin/system/reboot')): %}
+				{% let is_cust = (p1 == 'customer' || dispatched?.action?.path == 'cortex/customer' || ctx.authuser == 'admin'); %}
+				{% if (!is_cust && dispatcher.lookup('admin/system/reboot')): %}
 				<a class="u-um-item" role="menuitem" href="{{ url('admin/system/reboot') }}">
 					<svg class="cx-icon" aria-hidden="true"><use href="{{ media }}/icons.svg?v={{ cxv }}#i-power"/></svg>{{ _('Reboot') }}
 				</a>
 				{% endif %}
-				<a class="u-um-item" role="menuitem" href="{{ url('admin/logout') }}">
+				<a class="u-um-item" role="menuitem" href="{{ url(is_cust ? 'admin/customer-logout' : 'admin/logout') }}" onclick="try{sessionStorage.removeItem('luci-session-store');localStorage.removeItem('cxm:/session');}catch(e){}">
 					<svg class="cx-icon" aria-hidden="true"><use href="{{ media }}/icons.svg?v={{ cxv }}#i-log-out"/></svg>{{ _('Log out') }}
 				</a>
-				<div class="u-um-ver">{{ version.distname }} {{ version.distversion }} &middot; {{ version.luciname }}</div>
+				<div class="u-um-ver">ABSNet OS &middot; {{ striptags(boardinfo.model ?? 'G-2425G') }}</div>
 			</div>
 		</header>
 
@@ -390,9 +413,8 @@
 			</label>
 			<ul class="u-snav-list" id="u-snav-list"></ul>
 			<div class="u-snav-foot">
-				<a href="{{ entityencode(version.disturl ?? '#', true) }}" target="_blank" rel="noreferrer">{{ version.distname }} {{ version.distversion }} ({{ version.distrevision }})</a>
-				<a href="https://github.com/openwrt/luci" target="_blank" rel="noreferrer">{{ version.luciname }} ({{ version.luciversion }})</a>
-				{% if (lua_active): %}<span>{{ _('Lua compatibility mode active') }}</span>{% endif %}
+				<span>ABSNet OS &middot; {{ striptags(boardinfo.model ?? 'G-2425G') }}</span>
+				<span>{{ striptags(hostname) }}</span>
 			</div>
 		</aside>
 		{% elif (kind == 'side'): %}
@@ -416,7 +438,7 @@
 				<noscript>
 					<div class="alert-message warning">
 						<h4>{{ _('JavaScript required!') }}</h4>
-						<p>{{ _('You must enable JavaScript in your browser or LuCI will not work properly.') }}</p>
+						<p>{{ _('You must enable JavaScript in your browser to use the ABSNet router panel.') }}</p>
 					</div>
 				</noscript>
 

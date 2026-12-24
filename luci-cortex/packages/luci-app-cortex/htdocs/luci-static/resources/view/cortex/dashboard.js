@@ -18,6 +18,7 @@
 'require cortex.brand as brand';
 'require cortex.radio as radio';
 'require cortex.nlbw as nlbw';
+'require cortex.rootpanel as rootpanel';
 
 /*
  * Cortex dashboard (UniFi Network 11.1 layout): the console column (this
@@ -83,6 +84,9 @@ function uplinkDev(s) {
 
 return view.extend({
 	load() {
+		if (document.documentElement.getAttribute('data-absnet-mode') !== 'advanced')
+			return rootpanel.load().then((r) => [ 'absnet-simple', r ]);
+
 		const cfgs = data.loadOpt([ 'nlbwmon', 'sqm', 'ddns' ]);
 
 		return Promise.all([ data.useStyles(), data.load(), slot.status(),
@@ -131,7 +135,14 @@ return view.extend({
 			E('a', { 'class': 'u-ssl', 'href': L.url('admin/settings/internet'), 'data-tip': names.join(', ') }, [ cui.icon('lock') ]), t ]);
 	},
 
-	render([ , snap, st, periods, interval, chanai, upd, lat, protos, sqm, isp, devIcons, certs ]) {
+	render(args) {
+		if (args && args[0] === 'absnet-simple') {
+			this.handleSave = null;
+			this.handleSaveApply = null;
+			this.handleReset = null;
+			return rootpanel.render(args[1]);
+		}
+		const [ , snap, st, periods, interval, chanai, upd, lat, protos, sqm, isp, devIcons, certs ] = args;
 		this.certs = certs || [];
 		this.snap = snap;
 		this.isp = isp;
@@ -159,6 +170,7 @@ return view.extend({
 		this.liveEl = E('span', { 'class': 'u-live' }, [ '-' ]);
 		this.uptimeEl = E('span', {}, [ upLong(snap.info?.uptime) ]);
 		this.ispEl = E('span', {}, [ '' ]);
+		this.cpeHero = E('div', { 'class': 'abs-hero-wrap' });
 		this.console = E('div', { 'class': 'u-dcol' });
 
 		/* a speed test borrows the throughput row and its sparkline */
@@ -209,7 +221,7 @@ return view.extend({
 		});
 		this.chart.tip.classList.add('u-dash-tip');
 
-		const root = this.root = E('div', { 'class': 'u-dash' }, [
+		const dashGrid = E('div', { 'class': 'u-dash' }, [
 			this.console,
 			E('div', { 'class': 'u-dmain' }, [
 				dashw.box(null, [
@@ -237,6 +249,7 @@ return view.extend({
 				this.widgets
 			])
 		]);
+		const root = this.root = E('div', { 'class': 'abs-overview' }, [ this.cpeHero, dashGrid ]);
 
 		this.slotBox = E('div', {});
 		const slotDraw = (s) => dom.content(this.slotBox, slot.banner(s, slotDraw));
@@ -839,6 +852,8 @@ return view.extend({
 				five ? E('span', { 'class': `u-wspeed-w dfs${dfs ? '' : ' na'}`, 'data-tip': dfs ? _('DFS channels in use') : _('DFS channels are not available on this radio') }, [ 'DFS' ]) : '' ]);
 		};
 
+		this.drawHero(s, b, online, aps, ui, ip4, isp, u, owRev);
+
 		dom.content(this.console, [
 			E('section', { 'class': 'u-box u-console' }, [
 				E('div', { 'class': 'u-dident' }, [ brand.PHOTO_MODEL.test(b.model || '')
@@ -856,9 +871,9 @@ return view.extend({
 				E('div', {}, cui.kv([
 					[ _('Gateway IP'), (s.lan?.['ipv4-address'] || [])[0]?.address || '-' ],
 					[ _('System Uptime'), this.uptimeEl ],
-					[ `Cortex ${u?.installed?.release || ''}`.trim(),
+					[ `ABSNet OS ${u?.installed?.release || ''}`.trim(),
 						E('a', { 'class': `u-dfw${fwNew ? ' new' : ''}`, 'href': L.url('admin/settings/updates'), 'data-tip': fwTip }, [ fwState ]) ],
-					[ `${rel.distribution || 'OpenWrt'} ${rel.version || ''}`.trim(), E('span', { 'data-tip': rel.revision || null }, [ owRev || '-' ]) ]
+					[ _('Firmware Build'), E('span', { 'data-tip': rel.revision || null }, [ owRev || '-' ]) ]
 				])),
 				E('div', { 'class': 'u-dsep' }),
 				E('div', {}, cui.kv([
@@ -892,6 +907,118 @@ return view.extend({
 		]);
 
 		dashw.draw(this);
+	},
+
+	/* Flagship ABSNet CPE overview hero: live status banner, visual network map, 4 KPI cards & quick actions */
+	drawHero(s, b, online, aps, ui, ip4, isp, u, owRev) {
+		if (!this.cpeHero) return;
+
+		const isOnline = !!ui;
+		const isBridge = !isOnline && !!s.bridge;
+		const stateCls = isOnline ? 'ok' : isBridge ? 'bridge' : 'off';
+		const stateTitle = isOnline ? _('Internet Connected') : isBridge ? _('Bridge Mode Active') : _('No Internet Connection');
+		const upLbl = isOnline ? (isp ? isp.name : (s.uplink?.kind == 'fibre' ? _('GPON Fibre') : upName(s.uplink))) :
+			isBridge ? data.bridgeText(s.bridge) : _('Check WAN cable or Internet settings');
+		const lanIp = (s.lan?.['ipv4-address'] || [])[0]?.address || '192.168.1.254';
+		const portsUp = s.ports.filter((p) => p.up).length;
+		const portsTot = s.ports.length || 4;
+		const wifiCnt = online.filter((c) => c.wifi || c.radio || c.signal != null || c.wireless).length;
+		const wiredCnt = Math.max(0, online.length - wifiCnt);
+		const mem = s.info?.memory || {};
+		const memTot = mem.total || 0;
+		const memAvail = mem.available ?? ((mem.free || 0) + (mem.buffered || 0) + (mem.cached || 0));
+		const memPct = memTot > 0 ? Math.min(100, Math.max(0, Math.round(((memTot - memAvail) / memTot) * 100))) : 0;
+		const load1 = Array.isArray(s.info?.load) ? (s.info.load[0] / 65536).toFixed(2) : '-';
+		const relTag = u?.installed?.release || owRev || 'v2026.12';
+		const ssids = [];
+		try {
+			(uci.sections('wireless', 'wifi-iface') || []).forEach((w) => {
+				if (w.mode == 'ap' && w.ssid && ssids.indexOf(w.ssid) < 0) ssids.push(w.ssid);
+			});
+		} catch (e) {}
+		const ssidText = ssids.length ? ssids.slice(0, 2).join(', ') : (aps ? _('Active') : _('Radio Off'));
+
+		/* Update top-bar live status pill if present */
+		const hdr = document.getElementById('abs-hdr-net');
+		if (hdr) {
+			hdr.className = `abs-hdr-net is-${stateCls}`;
+			hdr.textContent = isOnline ? _('Online') : isBridge ? _('Bridge') : _('Offline');
+			hdr.hidden = false;
+		}
+
+		const topoNode = (ic, label, sub, href, cls) => E('a', { 'class': `abs-tnode${cls ? ` ${cls}` : ''}`, 'href': href }, [
+			E('span', { 'class': 'abs-tic' }, [ cui.icon(ic) ]),
+			E('span', { 'class': 'abs-tmeta' }, [ E('strong', {}, [ label ]), E('small', {}, [ sub ]) ])
+		]);
+		const kpi = (href, ic, tone, label, val, sub, extra) => E('a', { 'class': `abs-kpi tone-${tone}`, 'href': href }, [
+			E('div', { 'class': 'abs-kpi-top' }, [
+				E('span', { 'class': 'abs-kpi-ic' }, [ cui.icon(ic) ]),
+				E('span', { 'class': 'abs-kpi-lbl' }, [ label ]),
+				E('span', { 'class': 'abs-kpi-arr' }, [ cui.icon('chevron-right') ])
+			]),
+			E('div', { 'class': 'abs-kpi-val' }, [ val ]),
+			E('div', { 'class': 'abs-kpi-sub' }, [ sub ]),
+			extra || ''
+		]);
+		const qbtn = (href, ic, label) => E('a', { 'class': 'abs-qbtn', 'href': href }, [
+			E('span', { 'class': 'abs-qic' }, [ cui.icon(ic) ]),
+			E('span', {}, [ label ])
+		]);
+
+		dom.content(this.cpeHero, [
+			E('section', { 'class': `abs-hero is-${stateCls}` }, [
+				E('div', { 'class': 'abs-hero-top' }, [
+					E('div', { 'class': 'abs-hero-id' }, [
+						E('span', { 'class': `abs-dot is-${stateCls}`, 'aria-hidden': 'true' }),
+						E('div', {}, [
+							E('h2', { 'class': 'abs-hero-title' }, [ stateTitle ]),
+							E('p', { 'class': 'abs-hero-sub' }, [
+								upLbl,
+								ip4 ? ` · ${ip4}` : '',
+								` · LAN ${lanIp}`
+							])
+						])
+					]),
+					E('div', { 'class': 'abs-hero-acts' }, [
+						E('a', { 'class': 'abs-pill-btn', 'href': L.url('admin/settings/internet') }, [ cui.icon('settings'), _('Internet Setup') ]),
+						E('a', { 'class': 'abs-pill-btn primary', 'href': L.url('admin/settings/wifi') }, [ cui.icon('wifi'), _('Wi-Fi Settings') ])
+					])
+				]),
+				E('div', { 'class': 'abs-topo' }, [
+					topoNode('globe', _('Internet'), isOnline ? (ip4 || _('Online')) : isBridge ? _('Bridged') : _('Disconnected'), L.url('admin/settings/internet'), isOnline ? 'ok' : isBridge ? 'bridge' : 'off'),
+					E('span', { 'class': `abs-tline${isOnline ? ' ok' : ''}` }),
+					topoNode('router', b.hostname || 'ABSNet-G2425G', relTag, L.url('admin/settings/management'), 'main'),
+					E('span', { 'class': 'abs-tline ok' }),
+					topoNode('wifi', _('Wi-Fi & LAN'), _('%d/%d radios · %d/%d ports').format(aps, s.radios.length || 2, portsUp, portsTot), L.url('admin/ports'), aps ? 'ok' : ''),
+					E('span', { 'class': 'abs-tline ok' }),
+					topoNode('monitor-smartphone', _('%d Devices').format(online.length), _('%d Wi-Fi · %d wired').format(wifiCnt, wiredCnt), L.url('admin/clients'), online.length ? 'ok' : '')
+				])
+			]),
+			E('div', { 'class': 'abs-kpi-grid' }, [
+				kpi(L.url('admin/settings/internet'), 'globe', isOnline ? 'green' : isBridge ? 'blue' : 'red',
+					_('Internet / WAN'), isOnline ? _('Connected') : isBridge ? _('Bridge') : _('Offline'),
+					isOnline ? (ip4 || upLbl) : upLbl),
+				kpi(L.url('admin/settings/wifi'), 'wifi', aps ? 'blue' : 'muted',
+					_('Wi-Fi Networks'), _('%d / %d On').format(aps, s.radios.length || 2), ssidText),
+				kpi(L.url('admin/clients'), 'monitor-smartphone', online.length ? 'navy' : 'muted',
+					_('Connected Devices'), String(online.length),
+					_('%d Wi-Fi · %d Wired').format(wifiCnt, wiredCnt)),
+				kpi(L.url('admin/settings/management'), 'cpu', memPct > 85 ? 'orange' : 'blue',
+					_('System Health'), `RAM ${memPct}%`,
+					_('Load %s · Up %s').format(load1, upLong(s.info?.uptime)),
+					E('div', { 'class': 'abs-mem' }, [ E('i', { 'style': `width:${memPct}%` }) ]))
+			]),
+			E('div', { 'class': 'abs-quick' }, [
+				qbtn(L.url('admin/settings/internet'), 'globe', _('WAN Setup')),
+				qbtn(L.url('admin/settings/wifi'), 'wifi', _('Wi-Fi Password')),
+				qbtn(L.url('admin/settings/networks'), 'network', _('LAN & DHCP')),
+				qbtn(L.url('admin/settings/policy/table'), 'shield', _('Port Forward')),
+				qbtn(L.url('admin/ports'), 'ethernet-port', _('Port Status')),
+				qbtn(L.url('admin/settings/management'), 'key-round', _('TR-069 & Admin')),
+				qbtn(L.url('admin/setup'), 'wand-sparkles', _('Setup Wizard')),
+				qbtn(L.url('admin/system/reboot'), 'power', _('Reboot'))
+			])
+		]);
 	},
 
 	/* the uplink's global IPv6: its own address, else its dynamic _6 companion, else the router's

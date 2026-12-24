@@ -26,7 +26,7 @@
 const warn = (nodes) => E('div', { 'class': 'u-sinfo warn' }, [ data.icon('triangle-alert'), E('span', {}, [].concat(nodes)) ]);
 const link = (a) => E('a', { 'href': `http://${a}/`, 'target': '_blank', 'rel': 'noopener' }, [ `http://${a}/` ]);
 const bandName = (radio) => data.BAND[data.bandOf(uci.get('wireless', radio))] || radio || '-';
-const hostname = () => uci.get_first('system', 'system', 'hostname') || 'OpenWrt';
+const hostname = () => uci.get_first('system', 'system', 'hostname') || 'ABSNet-G2425G';
 
 /* the limits, in plain words */
 function limits() {
@@ -177,7 +177,7 @@ return baseclass.extend({
 			], [ r ], () => edit()),
 			a ? '' : warn(_('This router is not connected to %s (wrong password, main router off or out of range). Devices on its LAN ports and WiFi have no Internet until it connects. It still answers at %s from a computer with a fixed address in that network.').format(ssid, lan ? set.cidr(lan) : '-')),
 			c?.why == 'clash' ? warn(_('The main router now uses %s, the same addresses as this router\'s network %s. Change this router\'s LAN address, or stop extending the network.').format(c.upNet, data.netLabel(c.clash))) : '',
-			r.ours ? '' : set.info(_('This repeater was set up outside this page. Stopping it turns the LAN\'s DHCP server back on as OpenWrt sets it up.')),
+			r.ours ? '' : set.info(_('This repeater was set up outside this page. Stopping it turns the LAN\'s DHCP server back on to the default router settings.')),
 			limits()
 		], [ [ _('Edit WiFi'), () => edit() ], [ _('Stop Extending'), () => this.undo(r, live, true) ], [ _('Remove'), () => this.undo(r, live, false) ] ]);
 	},

@@ -1,0 +1,26 @@
+{
+	"admin/customer": {
+		"title": "My Router",
+		"order": 99,
+		"action": {
+			"type": "view",
+			"path": "cortex/customer"
+		},
+		"depends": {
+			"acl": [ "absnet-customer" ]
+		}
+	},
+	"admin/customer-logout": {
+		"title": "Log out",
+		"order": 999,
+		"action": {
+			"type": "function",
+			"module": "luci.controller.admin.index",
+			"function": "action_logout"
+		},
+		"depends": {
+			"acl": [ "absnet-customer" ]
+		},
+		"firstchild_ineligible": true
+	}
+}
