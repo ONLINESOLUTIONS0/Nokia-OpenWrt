@@ -1496,3 +1496,131 @@ button.nk-form-btn .cx-icon { width: 15px; height: 15px; }
 	.u-logo { max-width: 112px; height: 20px; }
 	#indicators { display: none; }
 }
+
+/* Modern Polish Layer: ambient hero depth, live beacon pulse, crisp headers & micro-motion */
+@keyframes absPulse {
+	0% { box-shadow: 0 0 0 0 rgba(18, 183, 106, 0.42); }
+	70% { box-shadow: 0 0 0 10px rgba(18, 183, 106, 0); }
+	100% { box-shadow: 0 0 0 0 rgba(18, 183, 106, 0); }
+}
+@keyframes absRise {
+	from { opacity: 0; transform: translateY(6px); }
+	to { opacity: 1; transform: translateY(0); }
+}
+.abs-hero {
+	border-radius: 20px;
+	box-shadow: 0 14px 34px rgba(4, 44, 102, 0.065), 0 1px 3px rgba(4, 44, 102, 0.04);
+}
+.abs-hero::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	background: radial-gradient(520px 180px at 94% -10%, rgba(11, 110, 246, 0.10), transparent 70%);
+}
+.abs-hero.is-ok::before {
+	background: radial-gradient(540px 200px at 94% -10%, rgba(18, 183, 106, 0.12), transparent 72%);
+}
+.abs-hero.is-off::before {
+	background: radial-gradient(540px 200px at 94% -10%, rgba(240, 68, 56, 0.12), transparent 72%);
+}
+[data-darkmode="true"] .abs-hero {
+	background: linear-gradient(145deg, #172133 0%, #101725 100%);
+	box-shadow: 0 16px 38px rgba(0, 0, 0, 0.36);
+}
+.abs-dot.is-ok {
+	animation: absPulse 2.4s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
+.abs-topo {
+	background: rgba(255, 255, 255, 0.84);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+}
+[data-darkmode="true"] .abs-topo {
+	background: rgba(21, 28, 41, 0.78);
+}
+
+.abc-card {
+	border-radius: 18px;
+	transition: box-shadow 0.18s ease, border-color 0.18s ease;
+}
+.abc-card:hover {
+	border-color: var(--abs-border-strong);
+	box-shadow: 0 10px 26px rgba(4, 44, 102, 0.06), 0 2px 6px rgba(4, 44, 102, 0.035);
+}
+[data-darkmode="true"] .abc-card:hover {
+	box-shadow: 0 12px 28px rgba(0, 0, 0, 0.38);
+}
+.abc-card-h {
+	padding-bottom: 12px;
+	border-bottom: 1px solid var(--abs-border);
+	margin-bottom: 14px;
+}
+.abc-sidebar {
+	border-radius: 18px;
+	backdrop-filter: blur(12px);
+	-webkit-backdrop-filter: blur(12px);
+}
+.abc-sidebar .abc-tab {
+	border-radius: 11px;
+	transition: background 0.15s ease, color 0.15s ease, transform 0.14s ease;
+}
+.abc-sidebar .abc-tab:hover { transform: translateX(2px); }
+.abc-sidebar .abc-tab.active {
+	background: linear-gradient(90deg, rgba(11, 110, 246, 0.13) 0%, rgba(11, 110, 246, 0.05) 100%);
+}
+[data-darkmode="true"] .abc-sidebar .abc-tab.active {
+	background: linear-gradient(90deg, rgba(77, 159, 255, 0.22) 0%, rgba(77, 159, 255, 0.08) 100%);
+}
+
+button.abc-kpibtn {
+	position: relative;
+	overflow: hidden;
+	border-radius: 18px !important;
+	transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.18s ease, border-color 0.18s ease !important;
+}
+button.abc-kpibtn::after {
+	content: "";
+	position: absolute;
+	left: 16px;
+	right: 16px;
+	top: 0;
+	height: 2.5px;
+	border-radius: 0 0 4px 4px;
+	background: var(--abs-border-strong);
+	opacity: 0.7;
+}
+button.abc-kpibtn.tone-green::after { background: var(--abs-green); }
+button.abc-kpibtn.tone-red::after { background: var(--abs-red); }
+button.abc-kpibtn.tone-blue::after { background: var(--abs-blue); }
+button.abc-kpibtn.tone-orange::after { background: var(--abs-orange); }
+button.abc-kpibtn:hover { transform: translateY(-3px); }
+
+.abc-table tbody tr { transition: background 0.12s ease; }
+.abc-table tbody tr:hover td { background: var(--abs-surface-hover); }
+.abc-badge {
+	border: 1px solid rgba(128, 128, 128, 0.14);
+	letter-spacing: 0.01em;
+}
+.abc-field input:focus,
+.abc-field select:focus,
+.abc-search:focus {
+	outline: none !important;
+	border-color: var(--abs-blue) !important;
+	box-shadow: 0 0 0 3px var(--u-blue-tint) !important;
+}
+.abc-wq-row {
+	border: 1px solid var(--abs-border);
+	transition: background 0.14s ease, border-color 0.14s ease;
+}
+.abc-wq-row:hover {
+	background: var(--abs-surface-hover);
+	border-color: var(--abs-border-strong);
+}
+.abs-mem { height: 7px; }
+.abc-body > * { animation: absRise 0.22s ease both; }
+
+@media (prefers-reduced-motion: reduce) {
+	.abs-dot.is-ok, .abc-body > * { animation: none !important; }
+	.abc-sidebar .abc-tab:hover, button.abc-kpibtn:hover { transform: none !important; }
+}
