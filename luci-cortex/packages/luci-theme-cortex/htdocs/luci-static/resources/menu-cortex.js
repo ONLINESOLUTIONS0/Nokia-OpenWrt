@@ -19,7 +19,7 @@ const SIMPLE_NAV = [
 		[ 'settings/internet', 'globe', _('Internet') ],
 		[ 'settings/wifi', 'wifi', _('Wi-Fi') ],
 		[ 'clients', 'monitor-smartphone', _('Devices') ],
-		[ 'settings/networks', 'network', _('LAN') ],
+		[ 'settings/networks', 'network', _('LAN & Ports') ],
 		[ 'settings/management', 'server-cog', _('System') ]
 	] }
 ];
