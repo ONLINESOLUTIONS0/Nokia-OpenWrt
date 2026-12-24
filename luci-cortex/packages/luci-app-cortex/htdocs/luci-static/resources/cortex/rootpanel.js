@@ -29,6 +29,11 @@ const callSetHost = rpc.declare({ object: 'absnet.root', method: 'set_hostname',
 const callSetPw = rpc.declare({ object: 'absnet.root', method: 'set_password', params: [ 'user', 'password' ], expect: { '': {} } });
 const callRestartWifi = rpc.declare({ object: 'absnet.root', method: 'restart_wifi', expect: { '': {} } });
 const callReboot = rpc.declare({ object: 'absnet.root', method: 'reboot', expect: { '': {} } });
+const callTsStatus = rpc.declare({ object: 'absnet.root', method: 'tailscale_status', expect: { '': {} } });
+const callTsToggle = rpc.declare({ object: 'absnet.root', method: 'tailscale_toggle', params: [ 'enable' ], expect: { '': {} } });
+const callTsUp = rpc.declare({ object: 'absnet.root', method: 'tailscale_up', params: [ 'auth_key', 'advertise_routes', 'accept_routes', 'exit_node', 'hostname' ], expect: { '': {} } });
+const callTsDown = rpc.declare({ object: 'absnet.root', method: 'tailscale_down', expect: { '': {} } });
+const callTsLogout = rpc.declare({ object: 'absnet.root', method: 'tailscale_logout', expect: { '': {} } });
 
 const PRESETS = [
 	[ 'CCTV / NVR', 'tcp', '37777', '37777' ],
@@ -115,13 +120,15 @@ return baseclass.extend({
 	load() {
 		return Promise.all([
 			callAll().catch(() => null),
-			callSlot().catch(() => null)
+			callSlot().catch(() => null),
+			callTsStatus().catch(() => null)
 		]);
 	},
 
-	render([ data, slot ]) {
+	render([ data, slot, ts ]) {
 		this.d = data || { system: {}, wan_status: {}, internet: {}, lan: {}, ports: [], wifi: [], portfwds: [], access: { mode: 'blacklist', blacklist: [], whitelist: [] }, clients: [], tr069: {}, services: {} };
 		this.slot = slot || null;
+		this.ts = ts || { installed: false };
 		this.tab = 'overview';
 		this.lanSub = 'lan';
 		this.sysSub = 'device';
@@ -170,9 +177,10 @@ return baseclass.extend({
 	},
 
 	refreshAll() {
-		return Promise.all([ callAll().catch(() => null), callSlot().catch(() => null) ]).then(([ d, sl ]) => {
+		return Promise.all([ callAll().catch(() => null), callSlot().catch(() => null), callTsStatus().catch(() => null) ]).then(([ d, sl, ts ]) => {
 			if (d && d.ok) this.d = d;
 			if (sl) this.slot = sl;
+			if (ts) this.ts = ts;
 			this.drawHeader();
 			this.drawTab();
 		});
@@ -816,6 +824,7 @@ return baseclass.extend({
 		const subNav = E('div', { 'class': 'abc-seg abr-subnav' }, [
 			E('button', { 'type': 'button', 'class': sub == 'device' ? 'active' : '', 'click': () => { this.sysSub = 'device'; this.drawSystem(); } }, [ _('Device & Passwords') ]),
 			E('button', { 'type': 'button', 'class': sub == 'isp' ? 'active' : '', 'click': () => { this.sysSub = 'isp'; this.drawSystem(); } }, [ _('TR-069 & SSH') ]),
+			E('button', { 'type': 'button', 'class': sub == 'tailscale' ? 'active' : '', 'click': () => { this.sysSub = 'tailscale'; this.drawSystem(); } }, [ 'Tailscale' ]),
 			E('button', { 'type': 'button', 'class': sub == 'tools' ? 'active' : '', 'click': () => { this.sysSub = 'tools'; this.drawSystem(); } }, [ _('More Tools') ])
 		]);
 
@@ -944,6 +953,69 @@ return baseclass.extend({
 					]),
 					E('div', { 'class': 'abc-field', 'style': 'max-width:200px' }, [ E('label', {}, [ _('Port') ]), inSshPort ]),
 					E('div', { 'class': 'abc-actions' }, [ saveSsh ])
+				])
+			]);
+		} else if (sub == 'tailscale') {
+			const ts = this.ts || {};
+			const inst = !!ts.installed;
+			const running = !!ts.running;
+			const connected = ts.backend_state == 'Running';
+			const stBadge = !inst ? { txt: _('Not in Firmware'), cls: 'fair' }
+				: connected ? { txt: _('Connected'), cls: 'strong' }
+				: ts.backend_state == 'NeedsLogin' ? { txt: _('Needs Login'), cls: 'fair' }
+				: running ? { txt: ts.backend_state || _('Starting'), cls: 'wifi' }
+				: { txt: _('Stopped'), cls: 'blocked' };
+			const inKey = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'off', 'placeholder': 'tskey-auth-...' });
+			const keyEye = E('button', { 'type': 'button', 'class': 'abc-eye', 'click': () => { inKey.type = inKey.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
+			const inRoutes = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '192.168.1.0/24', 'value': '192.168.1.0/24' });
+			const inHost = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': this.d.system?.hostname || '' });
+			const chkAcc = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp' });
+			const chkExit = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp' });
+
+			const connectBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'disabled': inst ? null : '', 'click': () => {
+				connectBtn.disabled = true;
+				callTsUp(inKey.value, inRoutes.value, chkAcc.checked, chkExit.checked, inHost.value).then((r) => {
+					connectBtn.disabled = false;
+					if (!r?.ok) return this.toast(r?.error || _('Could not start Tailscale.'), false);
+					inKey.value = '';
+					this.toast(_('Connecting Tailscale… refreshing status.'), true);
+					window.setTimeout(() => this.refreshAll(), 3500);
+				}).catch((e) => { connectBtn.disabled = false; this.toast(e.message, false); });
+			} }, [ ic('check'), _('Connect') ]);
+
+			pane = E('div', { 'class': 'abc-grid2' }, [
+				E('div', { 'class': 'abc-card' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('waypoints'), E('strong', {}, [ 'Tailscale VPN' ]) ]),
+						E('span', { 'class': `abc-badge ${stBadge.cls}` }, [ stBadge.txt ])
+					]),
+					!inst ? E('p', { 'class': 'abc-info-p' }, [ _('Tailscale is enabled in the next firmware build (absnet-v2026.12.58). Flash that image to activate built-in Tailscale right here without needing extra flash space.') ]) : '',
+					E('div', { 'class': 'abc-wifi-quick' }, [
+						E('div', { 'class': 'abc-wq-row' }, [ E('span', {}, [ _('Version') ]), E('strong', {}, [ ts.version || '-' ]) ]),
+						E('div', { 'class': 'abc-wq-row' }, [ E('span', {}, [ _('Tailscale IP') ]), E('strong', {}, [ (ts.ips || []).join(', ') || '-' ]) ]),
+						E('div', { 'class': 'abc-wq-row' }, [ E('span', {}, [ _('Hostname / Peers') ]), E('strong', {}, [ `${ts.hostname || '-'} · ${ts.peer_count ?? 0} peers` ]) ])
+					]),
+					ts.auth_url ? E('div', { 'style': 'margin-top:12px' }, [
+						E('a', { 'class': 'abs-pill-btn primary', 'href': ts.auth_url, 'target': '_blank', 'rel': 'noopener' }, [ ic('external-link'), _('Open Tailscale Login') ])
+					]) : '',
+					E('div', { 'class': 'abr-sys-acts' }, [
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'disabled': inst ? null : '', 'click': () => callTsToggle(!running).then(() => { this.toast(running ? _('Stopping Tailscale…') : _('Starting Tailscale…'), true); window.setTimeout(() => this.refreshAll(), 2000); }) }, [ running ? _('Stop Service') : _('Start Service') ]),
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'disabled': (inst && running) ? null : '', 'click': () => callTsDown().then(() => { this.toast(_('Disconnected Tailscale.'), true); window.setTimeout(() => this.refreshAll(), 1500); }) }, [ _('Disconnect') ]),
+						E('button', { 'type': 'button', 'class': 'btn cbi-button-negative abr-danger-btn', 'disabled': (inst && running) ? null : '', 'click': () => { if (window.confirm(_('Log out from Tailscale on this router?'))) callTsLogout().then(() => { this.toast(_('Logged out from Tailscale.'), true); window.setTimeout(() => this.refreshAll(), 1500); }); } }, [ _('Logout') ])
+					])
+				]),
+				E('div', { 'class': 'abc-card' }, [
+					E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('lock'), E('strong', {}, [ _('Connect & Routes') ]) ]) ]),
+					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Auth Key (Optional)') ]), E('div', { 'class': 'abc-pw' }, [ inKey, keyEye ]), E('small', {}, [ _('Leave blank to get a browser login URL.') ]) ]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Advertise LAN Subnet') ]), inRoutes ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Node Hostname') ]), inHost ])
+					]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field abc-chk' }, [ E('label', { 'class': 'abc-tog' }, [ chkAcc, E('span', { 'class': 'abc-tog-trk' }), E('span', { 'class': 'abc-tog-txt' }, [ _('Accept Routes') ]) ]) ]),
+						E('div', { 'class': 'abc-field abc-chk' }, [ E('label', { 'class': 'abc-tog' }, [ chkExit, E('span', { 'class': 'abc-tog-trk' }), E('span', { 'class': 'abc-tog-txt' }, [ _('Exit Node') ]) ]) ])
+					]),
+					E('div', { 'class': 'abc-actions' }, [ connectBtn ])
 				])
 			]);
 		} else {

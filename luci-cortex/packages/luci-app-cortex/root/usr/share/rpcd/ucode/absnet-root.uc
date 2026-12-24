@@ -975,6 +975,139 @@ const methods = {
 			if (ph) ph.close();
 			return { ok: true };
 		}
+	},
+
+	tailscale_status: {
+		call: function() {
+			const installed = (popen('test -x /usr/sbin/tailscale', 'r').close() == 0);
+			if (!installed) {
+				return {
+					ok: true,
+					installed: false,
+					running: false,
+					backend_state: 'NotInstalled',
+					ips: [],
+					auth_url: '',
+					hostname: '',
+					peer_count: 0,
+					version: ''
+				};
+			}
+			const ph_run = popen('pidof tailscaled >/dev/null 2>&1', 'r');
+			const running = ph_run ? (ph_run.close() == 0) : false;
+			const ph_ver = popen('/usr/sbin/tailscale version 2>/dev/null | head -n 1', 'r');
+			const version = ph_ver ? trim(ph_ver.read('all') ?? '') : '';
+			if (ph_ver) ph_ver.close();
+			let backend_state = running ? 'Unknown' : 'Stopped';
+			let ips = [];
+			let auth_url = '';
+			let hostname = '';
+			let peer_count = 0;
+			if (running) {
+				const ph_st = popen('/usr/sbin/tailscale status --json 2>/dev/null', 'r');
+				const raw = ph_st ? (ph_st.read('all') ?? '') : '';
+				if (ph_st) ph_st.close();
+				try {
+					const st = json(raw);
+					if (st) {
+						backend_state = `${st.BackendState ?? 'Unknown'}`;
+						ips = st.Self?.TailscaleIPs ?? [];
+						auth_url = `${st.AuthURL ?? ''}`;
+						hostname = `${st.Self?.HostName ?? ''}`;
+						peer_count = length(keys(st.Peer ?? {}));
+					}
+				} catch (e) {}
+			}
+			if (!length(auth_url)) {
+				const log_txt = readfile('/tmp/absnet-ts.log') ?? '';
+				const m = match(log_txt, /(https:\/\/login\.tailscale\.com\/[^ \t\r\n]+)/);
+				if (m) auth_url = m[1];
+			}
+			return {
+				ok: true,
+				installed: true,
+				running,
+				backend_state,
+				ips,
+				auth_url,
+				hostname,
+				peer_count,
+				version
+			};
+		}
+	},
+
+	tailscale_toggle: {
+		args: { enable: true },
+		call: function(req) {
+			const installed = (popen('test -x /usr/sbin/tailscaled', 'r').close() == 0);
+			if (!installed)
+				return { ok: false, error: 'Tailscale is not installed in this firmware build.' };
+			const on = req?.args?.enable !== false;
+			const cmd = on
+				? '/etc/init.d/tailscale enable >/dev/null 2>&1; /etc/init.d/tailscale start >/dev/null 2>&1 &'
+				: '/etc/init.d/tailscale stop >/dev/null 2>&1; /etc/init.d/tailscale disable >/dev/null 2>&1 &';
+			const ph = popen(cmd, 'r');
+			if (ph) ph.close();
+			return { ok: true, enabled: on };
+		}
+	},
+
+	tailscale_up: {
+		args: {
+			auth_key: 'string',
+			advertise_routes: 'string',
+			accept_routes: false,
+			exit_node: false,
+			hostname: 'string'
+		},
+		call: function(req) {
+			const installed = (popen('test -x /usr/sbin/tailscale', 'r').close() == 0);
+			if (!installed)
+				return { ok: false, error: 'Tailscale is not installed in this firmware build.' };
+			const a = req.args ?? {};
+			const auth_key = trim(`${a.auth_key ?? ''}`);
+			const routes = trim(`${a.advertise_routes ?? ''}`);
+			const host = trim(`${a.hostname ?? ''}`);
+			if (length(auth_key) && (has_ctrl(auth_key) || !match(auth_key, /^tskey-[A-Za-z0-9_-]{8,160}$/)))
+				return { ok: false, error: 'Invalid Tailscale auth key format (must start with tskey-).' };
+			if (length(routes) && !match(routes, /^[0-9.,\/ ]{3,128}$/))
+				return { ok: false, error: 'Invalid CIDR routes format (example: 192.168.1.0/24).' };
+			if (length(host) && !match(host, /^[A-Za-z0-9][A-Za-z0-9-]{0,30}$/))
+				return { ok: false, error: 'Hostname must be 1–31 letters, numbers, or hyphens.' };
+
+			const args_cmd = [ '/usr/sbin/tailscale', 'up', '--timeout=15s' ];
+			if (length(auth_key)) push(args_cmd, `--auth-key=${sh_quote(auth_key)}`);
+			if (length(routes)) push(args_cmd, `--advertise-routes=${sh_quote(replace(routes, / /g, ''))}`);
+			if (a.accept_routes) push(args_cmd, '--accept-routes');
+			if (a.exit_node) push(args_cmd, '--advertise-exit-node');
+			if (length(host)) push(args_cmd, `--hostname=${sh_quote(host)}`);
+
+			const cmd = `/etc/init.d/tailscale enable >/dev/null 2>&1; /etc/init.d/tailscale start >/dev/null 2>&1; sleep 1; (${join(' ', args_cmd)}) >/tmp/absnet-ts.log 2>&1 &`;
+			const ph = popen(cmd, 'r');
+			if (ph) ph.close();
+			return { ok: true };
+		}
+	},
+
+	tailscale_down: {
+		call: function() {
+			const installed = (popen('test -x /usr/sbin/tailscale', 'r').close() == 0);
+			if (!installed) return { ok: false, error: 'Tailscale is not installed.' };
+			const ph = popen('/usr/sbin/tailscale down >/dev/null 2>&1 &', 'r');
+			if (ph) ph.close();
+			return { ok: true };
+		}
+	},
+
+	tailscale_logout: {
+		call: function() {
+			const installed = (popen('test -x /usr/sbin/tailscale', 'r').close() == 0);
+			if (!installed) return { ok: false, error: 'Tailscale is not installed.' };
+			const ph = popen('/usr/sbin/tailscale logout >/dev/null 2>&1; rm -f /tmp/absnet-ts.log &', 'r');
+			if (ph) ph.close();
+			return { ok: true };
+		}
 	}
 };
 

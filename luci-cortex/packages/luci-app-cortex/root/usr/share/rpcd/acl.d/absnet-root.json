@@ -3,7 +3,7 @@
 		"description": "ABSNet ISP super-admin (root) clean console API. Never assign to customer accounts.",
 		"read": {
 			"ubus": {
-				"absnet.root": [ "get_all" ]
+				"absnet.root": [ "get_all", "tailscale_status" ]
 			}
 		},
 		"write": {
@@ -22,7 +22,11 @@
 					"set_hostname",
 					"set_password",
 					"restart_wifi",
-					"reboot"
+					"reboot",
+					"tailscale_toggle",
+					"tailscale_up",
+					"tailscale_down",
+					"tailscale_logout"
 				]
 			}
 		}
