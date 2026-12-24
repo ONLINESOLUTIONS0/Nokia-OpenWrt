@@ -19,6 +19,17 @@ const ALLOWED_SERVICES = [ 'INTERNET', 'TR069', 'VOICE', 'INTERNET_TR069', 'INTE
 const ALLOWED_DDNS = [ 'dyndns.org', 'no-ip.com', 'duckdns.org', 'freedns.afraid.org', 'cloudflare.com-v4', 'changeip.com' ];
 const PRIMARY_APS = [ 'default_radio0', 'default_radio1' ];
 const MAX_AP_PER_RADIO = 4;
+const ALLOWED_TZ = {
+	'Asia/Kolkata': 'IST-5:30',
+	'UTC': 'GMT0',
+	'Asia/Dubai': '<+04>-4',
+	'Asia/Singapore': '<+08>-8',
+	'Asia/Riyadh': '<+03>-3',
+	'Europe/London': 'GMT0BST,M3.5.0/1,M10.5.0',
+	'America/New_York': 'EST5EDT,M3.2.0,M11.1.0'
+};
+const CRON_FILE = '/etc/crontabs/root';
+const CRON_TAG = '# ABSNET-AUTO-REBOOT';
 
 function sh_quote(s) {
 	return "'" + replace(`${s ?? ''}`, /'/g, "'\\''") + "'";
@@ -263,7 +274,52 @@ function read_wifi_macs() {
 	return macs;
 }
 
-function read_clients(acc) {
+function mac_key(mac) {
+	return 'm_' + replace(lc(`${mac}`), /:/g, '');
+}
+
+function read_dev_names() {
+	const u = cursor(); u.load('cortex');
+	const s = u.get_all('cortex', 'devnames') ?? {};
+	const out = {};
+	for (let k in keys(s)) {
+		if (match(k, /^m_[0-9a-f]{12}$/)) {
+			const h = substr(k, 2);
+			const mac = uc(`${substr(h, 0, 2)}:${substr(h, 2, 2)}:${substr(h, 4, 2)}:${substr(h, 6, 2)}:${substr(h, 8, 2)}:${substr(h, 10, 2)}`);
+			out[mac] = `${s[k]}`;
+		}
+	}
+	return out;
+}
+
+function read_auto_reboot() {
+	const raw = readfile(CRON_FILE) ?? '';
+	for (let line in split(raw, '\n')) {
+		if (index(line, CRON_TAG) >= 0) {
+			const m = match(trim(line), /^([0-9]{1,2})[ \t]+([0-9]{1,2})[ \t]+\*[ \t]+\*[ \t]+(\*|[0-6])[ \t]+\/sbin\/reboot/);
+			if (m) {
+				return {
+					enabled: true,
+					min: `${+m[1]}`,
+					hour: `${+m[2]}`,
+					freq: m[3] == '*' ? 'daily' : 'weekly',
+					dow: m[3] == '*' ? '0' : m[3]
+				};
+			}
+		}
+	}
+	return { enabled: false, min: '0', hour: '4', freq: 'daily', dow: '0' };
+}
+
+function read_local_time() {
+	const ph = popen('date "+%Y-%m-%d %H:%M:%S %Z" 2>/dev/null', 'r');
+	if (!ph) return '';
+	const t = trim(ph.read('all') ?? '');
+	ph.close();
+	return t;
+}
+
+function read_clients(acc, dnames) {
 	const leases = read_leases();
 	const wmacs = read_wifi_macs();
 	const by_mac = {};
@@ -300,9 +356,13 @@ function read_clients(acc) {
 		const l = by_mac[mac];
 		const ip = live_macs[mac] || (l ? l.ip : '-');
 		const mu = uc(mac);
+		const nick = dnames ? (dnames[mu] ?? '') : '';
+		const orig = (l && length(l.hostname)) ? l.hostname : (ip != '-' ? ip : mu);
 		const blocked = (acc?.mode == 'whitelist') ? !wset[mu] : !!bset[mu];
 		push(out, {
-			hostname: (l && length(l.hostname)) ? l.hostname : (ip != '-' ? ip : mu),
+			hostname: length(nick) ? nick : orig,
+			orig_hostname: orig,
+			nickname: nick,
 			ip,
 			mac: mu,
 			type: wm ? 'wifi' : 'wired',
@@ -651,7 +711,23 @@ const methods = {
 			});
 
 			const acc = read_access();
-			const clients = read_clients(acc);
+			const dnames = read_dev_names();
+			const clients = read_clients(acc, dnames);
+			const dhcp_hosts = [];
+			ud.foreach('dhcp', 'host', (h) => {
+				if (h.mac && h.ip) {
+					push(dhcp_hosts, {
+						sid: h['.name'],
+						name: `${h.name ?? ''}`,
+						mac: uc(`${type(h.mac) == 'array' ? h.mac[0] : h.mac}`),
+						ip: `${h.ip}`
+					});
+				}
+			});
+			const uuh = cursor(); uuh.load('uhttpd');
+			const remote_web_blocked = uuh.get('uhttpd', 'main', 'rfc1918_filter') != '0';
+			const sys_s = us.get_all('system', '@system[0]') ?? {};
+			const ntp_s = us.get_all('system', 'ntp') ?? {};
 			const ph_cw = popen('pidof easycwmpd >/dev/null 2>&1', 'r');
 			const tr_running = ph_cw ? (ph_cw.close() == 0) : false;
 			const primary_wan = filter(wan_rows, (r) => r.iface == 'wan')[0] ?? wan_rows[0];
@@ -702,6 +778,17 @@ const methods = {
 				},
 				wan_rows,
 				lan: lan_cfg,
+				dhcp_hosts,
+				device_names: dnames,
+				time: {
+					zonename: `${sys_s.zonename ?? 'UTC'}`,
+					timezone: `${sys_s.timezone ?? 'GMT0'}`,
+					ntp_enabled: ntp_s.enabled != '0',
+					ntp_servers: as_list(ntp_s.server),
+					local_time: read_local_time()
+				},
+				cron_reboot: read_auto_reboot(),
+				remote_web_blocked,
 				ports,
 				radios,
 				wifi,
@@ -1830,6 +1917,167 @@ const methods = {
 			const installed = (popen('test -x /usr/sbin/tailscale', 'r').close() == 0);
 			if (!installed) return { ok: false, error: 'Tailscale is not installed.' };
 			const ph = popen('/usr/sbin/tailscale logout >/dev/null 2>&1; rm -f /tmp/absnet-ts.log &', 'r');
+			if (ph) ph.close();
+			return { ok: true };
+		}
+	},
+
+	add_dhcp_host: {
+		args: { name: 'string', mac: 'string', ip: 'string' },
+		call: function(req) {
+			const a = req.args ?? {};
+			const name = trim(`${a.name ?? ''}`);
+			const mac = norm_mac(a.mac);
+			const ip = trim(`${a.ip ?? ''}`);
+			if (!valid_mac(mac)) return { ok: false, error: 'Invalid MAC address. Use AA:BB:CC:DD:EE:FF.' };
+			if (length(name) && !match(name, /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/))
+				return { ok: false, error: 'Name must use only letters, numbers, _ or - (max 32).' };
+			const un = cursor(); un.load('network');
+			const lan = un.get_all('network', 'lan') ?? {};
+			const lip = `${lan.ipaddr ?? '192.168.1.254'}`;
+			const lmask = `${lan.netmask ?? '255.255.255.0'}`;
+			if (!same_lan_subnet(ip, lip, lmask))
+				return { ok: false, error: `Reserved IP must be in the ${lip} LAN subnet.` };
+
+			const ud = cursor(); ud.load('dhcp');
+			let old_sid = null;
+			ud.foreach('dhcp', 'host', (h) => {
+				const hm = uc(`${type(h.mac) == 'array' ? h.mac[0] : (h.mac ?? '')}`);
+				if (hm == mac) old_sid = h['.name'];
+			});
+			const sid = old_sid || ud.add('dhcp', 'host');
+			if (length(name)) ud.set('dhcp', sid, 'name', name);
+			else ud.delete('dhcp', sid, 'name');
+			ud.set('dhcp', sid, 'mac', mac);
+			ud.set('dhcp', sid, 'ip', ip);
+			ud.commit('dhcp');
+			const ph = popen('/etc/init.d/dnsmasq reload >/dev/null 2>&1 &', 'r');
+			if (ph) ph.close();
+			return { ok: true, sid, mac, ip, name };
+		}
+	},
+
+	del_dhcp_host: {
+		args: { sid: 'string' },
+		call: function(req) {
+			const sid = trim(`${req?.args?.sid ?? ''}`);
+			if (!match(sid, /^[A-Za-z0-9_]+$/)) return { ok: false, error: 'Invalid reservation ID.' };
+			const ud = cursor(); ud.load('dhcp');
+			const h = ud.get_all('dhcp', sid);
+			if (!h || h['.type'] != 'host') return { ok: false, error: 'Reservation not found.' };
+			ud.delete('dhcp', sid);
+			ud.commit('dhcp');
+			const ph = popen('/etc/init.d/dnsmasq reload >/dev/null 2>&1 &', 'r');
+			if (ph) ph.close();
+			return { ok: true, sid };
+		}
+	},
+
+	set_device_name: {
+		args: { mac: 'string', name: 'string' },
+		call: function(req) {
+			const a = req.args ?? {};
+			const mac = norm_mac(a.mac);
+			const name = trim(`${a.name ?? ''}`);
+			if (!valid_mac(mac)) return { ok: false, error: 'Invalid MAC address.' };
+			if (length(name) > 40 || has_ctrl(name))
+				return { ok: false, error: 'Device name must be up to 40 printable characters.' };
+			const u = cursor(); u.load('cortex');
+			if (!u.get('cortex', 'devnames')) u.set('cortex', 'devnames', 'devnames');
+			const k = mac_key(mac);
+			if (length(name)) u.set('cortex', 'devnames', k, name);
+			else u.delete('cortex', 'devnames', k);
+			u.commit('cortex');
+			return { ok: true, mac, name };
+		}
+	},
+
+	set_time: {
+		args: { zonename: 'string', ntp_enabled: true, ntp_servers: 'string' },
+		call: function(req) {
+			const a = req.args ?? {};
+			const zn = trim(`${a.zonename ?? 'Asia/Kolkata'}`);
+			const tz = ALLOWED_TZ[zn];
+			if (!tz) return { ok: false, error: 'Unsupported time zone.' };
+			const raw_srv = trim(`${a.ntp_servers ?? ''}`);
+			const srvs = [];
+			if (length(raw_srv)) {
+				for (let p in split(raw_srv, /[ ,]+/)) {
+					const s = trim(p);
+					if (!length(s)) continue;
+					if (!match(s, /^[A-Za-z0-9][A-Za-z0-9.-]{1,62}$/))
+						return { ok: false, error: `Invalid NTP server: ${s}` };
+					push(srvs, s);
+				}
+			}
+			if (!length(srvs)) push(srvs, '0.pool.ntp.org', '1.pool.ntp.org', 'in.pool.ntp.org');
+
+			const u = cursor(); u.load('system');
+			u.set('system', '@system[0]', 'zonename', zn);
+			u.set('system', '@system[0]', 'timezone', tz);
+			if (!u.get('system', 'ntp')) u.set('system', 'ntp', 'timeserver');
+			u.set('system', 'ntp', 'enabled', a.ntp_enabled === false ? '0' : '1');
+			u.set('system', 'ntp', 'server', srvs);
+			u.commit('system');
+
+			const ph = popen(`[ -L /tmp/TZ ] && rm -f /tmp/TZ; printf '%s\\n' ${sh_quote(tz)} > /tmp/TZ; chmod 644 /tmp/TZ 2>/dev/null; [ -e /etc/TZ ] || ln -sf /tmp/TZ /etc/TZ 2>/dev/null; /etc/init.d/system reload >/dev/null 2>&1; (/etc/init.d/sysntpd restart >/dev/null 2>&1 &)`, 'r');
+			if (ph) { ph.read('all'); ph.close(); }
+			return { ok: true, zonename: zn, timezone: tz, local_time: read_local_time() };
+		}
+	},
+
+	set_auto_reboot: {
+		args: { enabled: false, freq: 'string', dow: 'string', hour: 'string', min: 'string' },
+		call: function(req) {
+			const a = req.args ?? {};
+			const en = !!a.enabled;
+			const freq = (a.freq == 'weekly') ? 'weekly' : 'daily';
+			const dow = trim(`${a.dow ?? '0'}`);
+			const hr = trim(`${a.hour ?? '4'}`);
+			const mn = trim(`${a.min ?? '0'}`);
+			if (!match(dow, /^[0-6]$/)) return { ok: false, error: 'Day of week must be 0 (Sun) to 6 (Sat).' };
+			if (!match(hr, /^[0-9]{1,2}$/) || +hr > 23) return { ok: false, error: 'Hour must be 0 to 23.' };
+			if (!match(mn, /^[0-9]{1,2}$/) || +mn > 59) return { ok: false, error: 'Minute must be 0 to 59.' };
+
+			const raw = readfile(CRON_FILE) ?? '';
+			const kept = [];
+			for (let line in split(raw, '\n')) {
+				if (index(line, CRON_TAG) >= 0) continue;
+				if (length(trim(line))) push(kept, line);
+			}
+			if (en)
+				push(kept, `${+mn} ${+hr} * * ${freq == 'weekly' ? dow : '*'} /sbin/reboot ${CRON_TAG}`);
+			const content = length(kept) ? (join('\n', kept) + '\n') : '';
+			const cmd = `mkdir -p /etc/crontabs; printf '%s' ${sh_quote(content)} > ${CRON_FILE}; /etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1`;
+			const ph = popen(cmd, 'r');
+			if (ph) ph.close();
+			return { ok: true, enabled: en, freq, dow, hour: `${+hr}`, min: `${+mn}` };
+		}
+	},
+
+	restore_backup: {
+		call: function() {
+			const p = '/tmp/absnet-backup.tar.gz';
+			const ph_chk = popen(`test -s ${p} && tar -tzf ${p} 2>/dev/null`, 'r');
+			if (!ph_chk) return { ok: false, error: 'Uploaded backup file not found.' };
+			const list = ph_chk.read('all') ?? '';
+			const rc = ph_chk.close();
+			if (rc != 0 || index(list, 'etc/config/') < 0 || index(list, '..') >= 0) {
+				const ph_rm = popen(`rm -f ${p}`, 'r'); if (ph_rm) ph_rm.close();
+				return { ok: false, error: 'Invalid backup archive (expected a router config .tar.gz).' };
+			}
+			const ph = popen(`(sleep 1; /sbin/sysupgrade -r ${p} && rm -f ${p} && /sbin/reboot) >/dev/null 2>&1 &`, 'r');
+			if (ph) ph.close();
+			return { ok: true };
+		}
+	},
+
+	factory_reset: {
+		args: { confirm: 'string' },
+		call: function(req) {
+			if (trim(`${req?.args?.confirm ?? ''}`) != 'RESET')
+				return { ok: false, error: 'Type RESET to confirm factory reset.' };
+			const ph = popen('(sleep 1; /sbin/firstboot -y && /sbin/reboot) >/dev/null 2>&1 &', 'r');
 			if (ph) ph.close();
 			return { ok: true };
 		}
