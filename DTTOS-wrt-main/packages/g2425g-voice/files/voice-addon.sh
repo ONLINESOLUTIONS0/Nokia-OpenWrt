@@ -41,8 +41,8 @@ CA=$CA_BUNDLE
 # the releases: the GitHub repository cortex-update checks
 # (cortex-update.settings.repo), else this one; a release tag (ci/build.sh
 # and the release workflow publish an add-on for v<digits>... tags only)
-REPO_DEFAULT=dtechterminal/g2425g-openwrt
-RELEASE_TAG='v[0-9]*'
+REPO_DEFAULT=ONLINESOLUTIONS0/Nokia-OpenWrt
+RELEASE_TAG='v[0-9]*|absnet-v[0-9]*'
 # auto: wait up to AUTO_WAIT seconds for a default route, then try
 # AUTO_TRIES times, AUTO_RETRY seconds apart
 AUTO_WAIT=900
@@ -91,7 +91,7 @@ install_addon() {
 	[ -n "$release" ] || fail "no RELEASE in /etc/g2425g-release"
 	# shellcheck disable=SC2254
 	case "$release" in
-	$RELEASE_TAG) ;;
+	v[0-9]*|absnet-v[0-9]*) ;;
 	*) fail "release $release is a development build: it has no published add-on" ;;
 	esac
 	repo=$(addon_repo)
@@ -166,7 +166,7 @@ auto_install() {
 
 	# shellcheck disable=SC2254
 	case "$(addon_release)" in
-	$RELEASE_TAG) ;;
+	v[0-9]*|absnet-v[0-9]*) ;;
 	*) return 0 ;;
 	esac
 	installed && return 0

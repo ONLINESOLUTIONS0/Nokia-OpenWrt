@@ -553,7 +553,7 @@ const rrdPath = (host, dev, plugin, file) => `${RRD_DIR}/${host}/${plugin || 'in
 /* The project's GitHub repository (owner/name). The updater's repo
  * (cortex.update status: repo) can point at a fork; documentation links
  * leave it out so they stay on the project's own pages. */
-const REPO_FALLBACK = 'dtechterminal/g2425g-openwrt';
+const REPO_FALLBACK = 'ONLINESOLUTIONS0/Nokia-OpenWrt';
 const repoUrl = (path, st) => `https://github.com/${st?.repo || REPO_FALLBACK}${path || ''}`;
 
 /* the Phone settings page (Settings > Hardware > Phone) */

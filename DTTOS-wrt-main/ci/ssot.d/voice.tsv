@@ -44,7 +44,7 @@ ims-(in|out)	IMS dialplan contexts: voice.IMS_CONTEXT	g2425g-voice/files/voice.u
 jio\\\.com	Jio host names: voice.JIO_HOST_RE	g2425g-voice/files/voice.uc
 \+91	India numbers: voice.IN_NATIONAL / in_national()	g2425g-voice/files/voice.uc
 # pending: release (installer comments); g2425g-ims/Makefile keeps its default (checked by ci/ssot.d/ims.sh)
-dtechterminal/g2425g-openwrt	release repository: voice-addon.sh REPO_DEFAULT (fallback for cortex-update.settings.repo)	g2425g-voice/files/voice-addon.sh|installer/install-from-pc.ps1|installer/install-from-pc.sh|g2425g-ims/Makefile
+ONLINESOLUTIONS0/Nokia-OpenWrt	release repository: voice-addon.sh REPO_DEFAULT (fallback for cortex-update.settings.repo)	g2425g-voice/files/voice-addon.sh|installer/install-from-pc.ps1|installer/install-from-pc.sh|g2425g-ims/Makefile
 # g2425g-cwmp's shell side: paths.sh (checked by ci/ssot.d/tr069.sh)
 /var/run/g2425g-cwmp|pushed-summary\.json	TR-069 state files: voice.cwmp_paths()	g2425g-voice/files/voice.uc|g2425g-cwmp/files/cwmp-paths.sh
 CALLS_MAX|CALL_LOG_MAX *= *[0-9]	call log size: voice.CALL_LOG_MAX (shell: voice-paths.sh)	g2425g-voice/files/voice.uc|g2425g-voice/files/voice-paths.sh

@@ -262,7 +262,7 @@ function progressModal(st) {
 function rebooting(st) {
 	ui.showModal(_('Installing %s').format(st.latest.tag), [
 		E('p', { 'class': 'spinning' }, [ _('Writing the new firmware, then restarting. This takes a few minutes; do not power off the router.') ]),
-		E('p', {}, [ _('The new firmware starts as a trial boot. Once it is up and reachable it makes itself the default again by itself. If it does not come up healthy, the router falls back on its own to the stock firmware kept in slot A, from where OpenWrt can be installed again.') ]),
+		E('p', {}, [ _('The new firmware starts as a trial boot. Once it is up and reachable it makes itself the default again by itself. If it does not come up healthy, the router falls back on its own to the stock firmware kept in slot A, from where ABSNet OS can be installed again.') ]),
 		E('p', { 'class': 'u-muted' }, [ _('This page reloads when the router answers again.') ])
 	]);
 }

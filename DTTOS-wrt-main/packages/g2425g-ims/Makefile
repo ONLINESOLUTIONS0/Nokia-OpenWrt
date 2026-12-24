@@ -39,7 +39,7 @@ include $(INCLUDE_DIR)/package.mk
 # The project's GitHub repository: the one ci/build.sh releases to
 # (GITHUB_REPOSITORY in CI, the same default otherwise; ci/ssot.d/ims.sh
 # checks the defaults agree)
-G2425G_REPO:=$(or $(GITHUB_REPOSITORY),dtechterminal/g2425g-openwrt)
+G2425G_REPO:=$(or $(GITHUB_REPOSITORY),ONLINESOLUTIONS0/Nokia-OpenWrt)
 
 define Package/g2425g-ims
   SECTION:=net

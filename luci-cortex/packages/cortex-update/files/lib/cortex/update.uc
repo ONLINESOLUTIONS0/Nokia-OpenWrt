@@ -66,7 +66,7 @@ export const INSTALLER_MAX = 262144;
    cache */
 export const STATE_V = 3;
 /* the default of uci cortex-update.settings.repo: the releases' repository */
-export const REPO = 'dtechterminal/g2425g-openwrt';
+export const REPO = 'ONLINESOLUTIONS0/Nokia-OpenWrt';
 /* the crontab line's marker (the package's prerm removes the line with
    crontab_update(null), so it names it only here) */
 export const TAG = '# cortex-update';
@@ -94,11 +94,11 @@ export const router_seed = common.router_seed, spread = common.spread, parse_tim
  * versions
  * ------------------------------------------------------------------ */
 
-/* "v2026.12.2" -> [ 2026, 12, 2 ]; null for anything else */
+/* "v2026.12.2" or "absnet-v2026.12.2" -> [ 2026, 12, 2 ]; null for anything else */
 export function parse_version(v) {
-	const m = match(v ?? '', /^v([0-9]{1,9}(\.[0-9]{1,9}){0,5})$/);
+	const m = match(v ?? '', /^(absnet-)?v([0-9]{1,9}(\.[0-9]{1,9}){0,5})$/);
 
-	return m ? map(split(m[1], '.'), (p) => int(p)) : null;
+	return m ? map(split(m[2], '.'), (p) => int(p)) : null;
 }
 
 /* -1, 0 or 1; null when either side is not a v-tag */

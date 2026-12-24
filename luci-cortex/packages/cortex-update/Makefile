@@ -18,7 +18,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=cortex-update
 PKG_VERSION:=1.0
-PKG_RELEASE:=5
+PKG_RELEASE:=6
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=Ankur Pandey <ankurpandeyvns@gmail.com>
 
@@ -60,7 +60,7 @@ define Package/cortex-update/install
 	$(INSTALL_DATA) ./files/rpcd-cortex-update.uc $(1)/usr/share/rpcd/ucode/cortex-update.uc
 	$(INSTALL_DATA) ./files/acl-cortex-update.json $(1)/usr/share/rpcd/acl.d/cortex-update.json
 	$(INSTALL_BIN) ./files/uci-defaults/50-cortex-update-repo $(1)/etc/uci-defaults/50-cortex-update-repo
-	$(INSTALL_DATA) ./files/keys/*.pem $(1)/usr/share/cortex-update/keys/
+	$(if $(wildcard ./files/keys/*.pem),$(INSTALL_DATA) ./files/keys/*.pem $(1)/usr/share/cortex-update/keys/)
 endef
 
 define Package/cortex-update/postinst

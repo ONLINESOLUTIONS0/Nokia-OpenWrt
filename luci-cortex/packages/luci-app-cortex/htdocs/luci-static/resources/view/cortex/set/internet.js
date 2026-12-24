@@ -623,7 +623,7 @@ return view.extend({
 				bridge.find() ? _('Registered with your provider (O5). Bridge mode passes the fibre to the router behind %s.').format(data.bridgeText(bridge.find())) :
 				_('Registered with your provider (O5). To use the fibre for the Internet, put the WAN on the fibre port (above) or pick Fibre in the setup wizard.') ]) ]) :
 			st && t.tx && /calibrated/.test(st.service?.last ?? '') ? E('div', { 'class': 'u-sinfo warn' }, [ data.icon('triangle-alert'), E('span', {}, [
-				_('The laser stays off: the optics hold no transmitter calibration, and the router could not load it from this unit\'s factory data (see the system log for "TX calibration"). Booting the stock firmware once loads it; then come back to OpenWrt.') ]) ]) :
+				_('The laser stays off: the optics hold no transmitter calibration, and the router could not load it from this unit\'s factory data (see the system log for "TX calibration"). Booting the stock firmware once loads it; then come back to ABSNet OS.') ]) ]) :
 			st && t.tx ? set.info(data.fibreNote(st)
 				? _('The ONU driver is loaded but not registered with the provider (%s). Fibre service: %s').format(t.onu, data.fibreNote(st))
 				: _('The ONU driver is loaded but not registered with the provider (%s).').format(t.onu)) :

@@ -1,7 +1,14 @@
 #!/bin/sh
-# The GitHub repository was renamed from g2425g-openwrt-port to g2425g-openwrt.
-# Keep update checks pointed at the new name on routers that saved the old one.
-[ "$(uci -q get cortex-update.settings.repo)" = "dtechterminal/g2425g-openwrt-port" ] || exit 0
-uci set cortex-update.settings.repo='dtechterminal/g2425g-openwrt'
-uci commit cortex-update
+# Point all routers exclusively to ABSNet's own GitHub repository.
+# Migrates unset or legacy upstream repo values (kept over sysupgrade).
+TARGET='ONLINESOLUTIONS0/Nokia-OpenWrt'
+cur=$(uci -q get cortex-update.settings.repo)
+case "$cur" in
+	''|dtechterminal/g2425g-openwrt|dtechterminal/g2425g-openwrt-port)
+		uci -q get cortex-update.settings >/dev/null || uci set cortex-update.settings='settings'
+		uci set cortex-update.settings.repo="$TARGET"
+		uci -q delete cortex-update.settings.dismissed
+		uci commit cortex-update
+		;;
+esac
 exit 0

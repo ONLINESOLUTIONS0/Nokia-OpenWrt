@@ -94,7 +94,7 @@ PROFILES=${PROFILES:-$DEVICE}
 
 OPENWRT_DIR=$(realpath -m "${OPENWRT_DIR:-$TOP/openwrt}")
 FLAVOUR=${FLAVOUR:-release}
-REPO=${REPO:-${GITHUB_REPOSITORY:-dtechterminal/g2425g-openwrt}}
+REPO=${REPO:-${GITHUB_REPOSITORY:-ONLINESOLUTIONS0/Nokia-OpenWrt}}
 DIST=$(realpath -m "${DIST:-$TOP/dist}")
 JOBS=${JOBS:-$(nproc)}
 MAKE_WRAP=${MAKE_WRAP:-}
@@ -910,7 +910,7 @@ check_signature_format() {
 
 # The v-tag rule, as cortex-update's parse_version has it (an ERE)
 release_tag_re() {
-	grep -m1 -F "const m = match(v ?? '', /^v" "$CORTEX_UPDATE_UC" | sed 's|^.*, /||; s|/);[[:space:]]*$||' || true
+	grep -m1 -F "const m = match(v ?? '', /^" "$CORTEX_UPDATE_UC" | sed 's|^.*, /||; s|/);[[:space:]]*$||' || true
 }
 
 # A release tag (a tag build in CI, or any RELEASE starting with v) must be
@@ -1091,9 +1091,9 @@ write_notes() {
 	cat >> "$DIST/release-notes.md" <<EOF
 ## About
 
-DTTOS for the Nokia G-2425G (EcoNet EN7528), based on OpenWrt, installed into
+ABSNet OS for the Nokia G-2425G (EcoNet EN7528), installed into
 the second firmware slot. The stock firmware in slot A is never touched, and the first
-boot is a one-shot trial: if you do not click **Keep OpenWrt** in the web UI
+boot is a one-shot trial: if you do not click **Keep ABSNet OS** in the web UI
 within $mins minutes, or the box restarts, it goes back to stock by itself.
 
 Read the [README](https://github.com/$REPO#readme) before installing.
@@ -1127,7 +1127,7 @@ Either one downloads and verifies the release, serves it on your LAN, and prints
 line to paste into the stock shell (it can also run it over SSH for you).
 
 After the reboot open https://192.168.1.254/, set a password, and click
-**Keep OpenWrt**.
+**Keep ABSNet OS**.
 
 ## Manual install
 
@@ -1164,7 +1164,7 @@ Firmware, and a popup) and install it with one click. By hand: use
 | install-from-pc.ps1 | the same for a Windows PC (PowerShell) |
 | ${TOOLS// /, } | static MIPS tools the installer runs (source: tools/flash) |
 | $fac | slot-B image without the stock loader (slotcompose adds the box's own) |
-| $sup | sysupgrade image for a box that already runs OpenWrt |
+| $sup | sysupgrade image for a box that already runs ABSNet OS |
 | $VOICE_ADDON | voice add-on: Asterisk for the phone port (Settings > Phone installs it) |
 | $SUMS_ASSET | SHA-256 of every file |
 | $SIG_ASSET | the owner's signature of $SUMS_ASSET (Ed25519 and post-quantum ML-DSA-65), added before the release is marked latest |

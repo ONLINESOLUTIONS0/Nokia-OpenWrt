@@ -7,7 +7,8 @@
 # SSH is running and the LAN has its address. A build that never gets that
 # far is reset by the watchdog until the bootloader falls back to stock.
 #
-# Healthy means SSH and the LAN are up SETTLE seconds (default 60) after
+# Healthy means the web UI (uhttpd) and enabled SSH (dropbear, if on) are
+# running and the LAN has its address for SETTLE seconds (default 60) after
 # S99, not merely once: the wait is a survival window, so a userspace crash
 # in the first minute still counts toward the bootloader's fallback to
 # stock. Do not poll right away. Everything that must not risk the boot
@@ -47,7 +48,12 @@ start_service() {
 		sleep '"$SETTLE"'
 		n=0
 		while [ $n -lt 30 ]; do
-			if pidof dropbear >/dev/null &&
+			ssh_ok=1
+			if [ "$(uci -q get dropbear.@dropbear[0].enable)" != 0 ]; then
+				pidof dropbear >/dev/null || ssh_ok=0
+			fi
+			if [ "$ssh_ok" = 1 ] &&
+			   pidof uhttpd >/dev/null &&
 			   ip -4 addr show dev br-lan 2>/dev/null | grep -q "inet "; then
 				if [ -e /etc/g2425g-commit-pending ] &&
 				   g2425g_bf_load 2>/dev/null &&

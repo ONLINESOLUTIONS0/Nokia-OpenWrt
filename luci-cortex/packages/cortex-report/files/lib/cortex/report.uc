@@ -98,7 +98,7 @@ export function fw_paths(voice, cwmp) {
 }
 
 /* the releases' repository: cortex-update's setting when it is installed */
-export const REPO_FALLBACK = 'dtechterminal/g2425g-openwrt';
+export const REPO_FALLBACK = 'ONLINESOLUTIONS0/Nokia-OpenWrt';
 
 export function repo(update) {
 	const r = update?.repo;
