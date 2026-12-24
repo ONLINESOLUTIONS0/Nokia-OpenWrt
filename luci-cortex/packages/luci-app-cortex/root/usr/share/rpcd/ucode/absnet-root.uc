@@ -725,7 +725,10 @@ const methods = {
 				}
 			});
 			const uuh = cursor(); uuh.load('uhttpd');
-			const remote_web_blocked = uuh.get('uhttpd', 'main', 'rfc1918_filter') != '0';
+			const fw_w4 = uf.get_all('firewall', 'cortex_wan_web4');
+			const fw_w6 = uf.get_all('firewall', 'cortex_wan_web6');
+			const wan_web_open = (fw_w4 && fw_w4.enabled != '0') || (fw_w6 && fw_w6.enabled != '0');
+			const remote_web_blocked = !wan_web_open && (uuh.get('uhttpd', 'main', 'rfc1918_filter') != '0');
 			const sys_s = us.get_all('system', '@system[0]') ?? {};
 			const ntp_s = us.get_all('system', 'ntp') ?? {};
 			const ph_cw = popen('pidof easycwmpd >/dev/null 2>&1', 'r');
