@@ -122,7 +122,7 @@ jobs:
         run: DTTOS-wrt-main/ci/build.sh toolchain
 
       - name: Save downloads cache
-        if: always() && steps.dl.outputs.cache-hit != 'true'
+        if: always() && steps.dl.outputs.cache-hit != 'true' && steps.keys.outputs.dl_key != ''
         uses: actions/cache/save@v4
         with:
           path: openwrt/dl
@@ -141,7 +141,7 @@ jobs:
         run: DTTOS-wrt-main/ci/build.sh image
 
       - name: Save ccache
-        if: always()
+        if: always() && steps.keys.outputs.tc != ''
         uses: actions/cache/save@v4
         with:
           path: openwrt/.ccache
