@@ -3,7 +3,7 @@
 		"description": "ABSNet restricted customer account (admin): read-only status/devices/ports, PON-only (pon0) Internet settings, LAN & DHCP settings, edit Wi-Fi (ABSNet- locked), port forwarding (DNAT only), device access control (blacklist/whitelist), and own admin password. No Ethernet WAN (lan1), TR-069, SSH, firmware, or root access.",
 		"read": {
 			"ubus": {
-				"absnet.customer": [ "status", "get_overview", "get_status", "get_wifi", "get_portfwds", "get_access", "get_internet", "get_lan" ],
+				"absnet.customer": [ "status", "get_overview", "get_status", "get_wifi", "get_portfwds", "get_access", "get_internet", "get_lan", "speedtest_status" ],
 				"luci": [ "getFeatures" ],
 				"session": [ "access", "destroy" ],
 				"system": [ "board" ],
@@ -13,7 +13,7 @@
 		},
 		"write": {
 			"ubus": {
-				"absnet.customer": [ "set_wifi", "add_wifi", "del_wifi", "add_portfwd", "del_portfwd", "set_password", "set_access_mode", "set_device_access", "allow_all_current", "set_internet", "del_internet", "set_lan" ]
+				"absnet.customer": [ "set_wifi", "add_wifi", "del_wifi", "add_portfwd", "del_portfwd", "set_password", "set_access_mode", "set_device_access", "allow_all_current", "set_internet", "del_internet", "set_lan", "set_smart_wifi", "set_guest_wifi", "set_wifi_schedule", "set_family_filter", "set_device_schedule", "del_device_schedule", "set_device_limit", "del_device_limit", "speedtest_start", "set_leds" ]
 			}
 		}
 	}

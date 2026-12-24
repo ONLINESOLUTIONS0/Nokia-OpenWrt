@@ -3,7 +3,7 @@
 		"description": "ABSNet ISP super-admin (root) Nokia-style console API. Never assign to customer accounts.",
 		"read": {
 			"ubus": {
-				"absnet.root": [ "get_all", "get_logs", "tailscale_status" ]
+				"absnet.root": [ "get_all", "get_logs", "tailscale_status", "speedtest_status" ]
 			}
 		},
 		"write": {
@@ -45,7 +45,20 @@
 					"tailscale_toggle",
 					"tailscale_up",
 					"tailscale_down",
-					"tailscale_logout"
+					"tailscale_logout",
+					"set_smart_wifi",
+					"set_guest_wifi",
+					"set_wifi_schedule",
+					"set_family_filter",
+					"set_device_schedule",
+					"del_device_schedule",
+					"set_device_limit",
+					"del_device_limit",
+					"speedtest_start",
+					"set_leds",
+					"set_sqm",
+					"nas_set",
+					"nas_eject"
 				]
 			}
 		}

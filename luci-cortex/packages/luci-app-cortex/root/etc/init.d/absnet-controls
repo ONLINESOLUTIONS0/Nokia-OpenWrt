@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+
+START=18
+
+boot() {
+	[ -x /usr/libexec/absnet-sync ] && /usr/libexec/absnet-sync
+}
+
+start() {
+	[ -x /usr/libexec/absnet-sync ] && /usr/libexec/absnet-sync
+}
+
+reload() {
+	[ -x /usr/libexec/absnet-sync ] && /usr/libexec/absnet-sync
+}

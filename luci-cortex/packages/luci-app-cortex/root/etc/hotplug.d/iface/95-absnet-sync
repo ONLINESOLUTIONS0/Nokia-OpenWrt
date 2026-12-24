@@ -1,0 +1,8 @@
+#!/bin/sh
+
+[ "$ACTION" = "ifup" ] || exit 0
+case "$INTERFACE" in
+	wan|wan2|usb)
+		[ -x /usr/libexec/absnet-sync ] && /usr/libexec/absnet-sync &
+		;;
+esac

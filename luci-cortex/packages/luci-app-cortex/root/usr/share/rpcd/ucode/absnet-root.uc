@@ -8,6 +8,7 @@ import { readfile, popen, glob, stat, unlink, access } from 'fs';
 import { log } from 'math';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
+import * as feat from 'absnet.features';
 
 const ALLOWED_ENC = [ 'psk2', 'sae-mixed', 'sae' ];
 const ALLOWED_PROTO = [ 'tcp', 'udp', 'tcp udp' ];
@@ -343,6 +344,74 @@ function read_auto_reboot() {
 	return { enabled: false, min: '0', hour: '4', freq: 'daily', dow: '0' };
 }
 
+function read_sqm_cfg() {
+	const available = !!access('/etc/config/sqm');
+	let qsid = 'eth1', q = {};
+	if (available) {
+		const us = cursor(); us.load('sqm');
+		us.foreach('sqm', 'queue', (s) => { qsid = s['.name']; q = s; });
+	}
+	let auto_iface = '';
+	const ub = connect();
+	if (ub) {
+		const dump = ub.call('network.interface', 'dump') ?? {};
+		for (let i in (dump.interface ?? [])) {
+			if (i.interface == 'wan' && i.up && (i.l3_device || i.device)) {
+				auto_iface = i.l3_device ?? i.device;
+				break;
+			}
+			if (!length(auto_iface) && (i.interface == 'wan2' || match(i.interface, /^wan_/)) && i.up && (i.l3_device || i.device))
+				auto_iface = i.l3_device ?? i.device;
+		}
+		ub.disconnect();
+	}
+	return {
+		available,
+		sid: qsid,
+		enabled: q.enabled == '1',
+		interface: `${q.interface ?? ''}`,
+		auto_iface: auto_iface || 'pon0',
+		down_mbps: int((+(q.download ?? 0) || 0) / 1000),
+		up_mbps: int((+(q.upload ?? 0) || 0) / 1000),
+		qdisc: `${q.qdisc ?? 'cake'}`
+	};
+}
+
+function read_nas_status(lan_cfg) {
+	if (!access('/usr/sbin/cortex-nas')) {
+		return {
+			installed: false,
+			enabled: false,
+			running: false,
+			access: 'password',
+			username: 'nas',
+			password: '',
+			readonly: false,
+			hostname: '',
+			address: lan_cfg?.ipaddr ?? '',
+			disks: []
+		};
+	}
+	const ph = popen('/usr/sbin/cortex-nas status 2>/dev/null', 'r');
+	const raw = ph ? (ph.read('all') ?? '') : '';
+	if (ph) ph.close();
+	let st = null;
+	try { st = json(raw); } catch (e) { st = null; }
+	const cfg = (st && type(st.settings) == 'object') ? st.settings : {};
+	return {
+		installed: true,
+		enabled: !!cfg.enabled,
+		running: !!(st && st.running),
+		access: `${cfg.access ?? 'password'}`,
+		username: `${cfg.username ?? 'nas'}`,
+		password: `${cfg.password ?? ''}`,
+		readonly: !!cfg.readonly,
+		hostname: trim(readfile('/proc/sys/kernel/hostname') ?? ''),
+		address: lan_cfg?.ipaddr ?? '',
+		disks: (st && type(st.disks) == 'array') ? st.disks : []
+	};
+}
+
 function read_local_time() {
 	const ph = popen('date "+%Y-%m-%d %H:%M:%S %Z" 2>/dev/null', 'r');
 	if (!ph) return '';
@@ -357,16 +426,21 @@ function read_clients(acc, dnames) {
 	const by_mac = {};
 	for (let l in leases) by_mac[l.mac] = l;
 	const live_macs = {};
+	const guest_macs = {};
 	const order = [];
-	const ph = popen('ip -4 neigh show dev br-lan 2>/dev/null', 'r');
-	if (ph) {
+	for (let dev in [ 'br-lan', 'br-guest' ]) {
+		const ph = popen(`ip -4 neigh show dev ${dev} 2>/dev/null`, 'r');
+		if (!ph) continue;
 		for (let line = ph.read('line'); length(line); line = ph.read('line')) {
 			const m = match(trim(line), /^([0-9.]+)[ \t]+lladdr[ \t]+([0-9a-fA-F:]{17})[ \t]+([A-Z]+)/);
 			if (!m) continue;
 			const ip = m[1], mac = lc(m[2]), st = m[3];
 			if (st != 'REACHABLE' && st != 'DELAY' && st != 'PROBE') continue;
-			live_macs[mac] = ip;
-			push(order, mac);
+			if (!live_macs[mac]) {
+				live_macs[mac] = ip;
+				push(order, mac);
+			}
+			if (dev == 'br-guest') guest_macs[mac] = true;
 		}
 		ph.close();
 	}
@@ -399,6 +473,7 @@ function read_clients(acc, dnames) {
 			mac: mu,
 			type: wm ? 'wifi' : 'wired',
 			signal: wm ? wm.signal : null,
+			guest: !!guest_macs[mac],
 			blacklisted: !!bset[mu],
 			whitelisted: !!wset[mu],
 			blocked
@@ -689,7 +764,7 @@ const methods = {
 
 			const wifi = [];
 			uw.foreach('wireless', 'wifi-iface', (s) => {
-				if (s.mode != 'ap') return;
+				if (s.mode != 'ap' || s.network == 'abs_guest') return;
 				const sid = s['.name'];
 				const rdev = uw.get_all('wireless', s.device) ?? {};
 				const band = band_of_radio(uw, s.device);
@@ -895,7 +970,17 @@ const methods = {
 				services: {
 					ssh_enabled: db.enable != '0',
 					ssh_port: `${db.Port ?? '22'}`
-				}
+				},
+				hw_load: feat.read_hw_load(),
+				smart_wifi: feat.get_smart_wifi(),
+				guest_wifi: feat.get_guest_wifi(),
+				wifi_schedule: feat.get_wifi_schedule(),
+				family_filter: feat.get_family_filter(true),
+				dev_controls: feat.get_device_controls(),
+				leds: feat.get_leds(),
+				speedtest: feat.get_speedtest_status(),
+				sqm: read_sqm_cfg(),
+				nas: read_nas_status(lan_cfg)
 			};
 		}
 	},
@@ -1288,7 +1373,7 @@ const methods = {
 
 			let cnt = 0;
 			u.foreach('wireless', 'wifi-iface', (w) => {
-				if (w.device == dev && w.mode == 'ap') cnt++;
+				if (w.device == dev && w.mode == 'ap' && w.network != 'abs_guest') cnt++;
 			});
 			if (cnt >= MAX_AP_PER_RADIO)
 				return { ok: false, error: `Maximum ${MAX_AP_PER_RADIO} Wi-Fi networks allowed on this band.` };
@@ -2257,6 +2342,153 @@ const methods = {
 			const ph = popen('(sleep 1; /sbin/firstboot -y && /sbin/reboot) >/dev/null 2>&1 &', 'r');
 			if (ph) ph.close();
 			return { ok: true };
+		}
+	},
+
+	set_smart_wifi: {
+		args: { band_steering: true, kv_roaming: true, fast_roaming: false },
+		call: function(req) { return feat.set_smart_wifi(req.args ?? {}); }
+	},
+
+	set_guest_wifi: {
+		args: { enabled: false, ssid: 'string', key: 'string', encryption: 'string', band: 'string', maxassoc: 'string', isolate: true, duration_hours: 0 },
+		call: function(req) { return feat.set_guest_wifi(req.args ?? {}, false); }
+	},
+
+	set_wifi_schedule: {
+		args: { enabled: false, off_time: 'string', on_time: 'string' },
+		call: function(req) { return feat.set_wifi_schedule(req.args ?? {}); }
+	},
+
+	set_family_filter: {
+		args: { mode: 'string', adblock_lite: false },
+		call: function(req) { return feat.set_family_filter(req.args ?? {}, true); }
+	},
+
+	set_device_schedule: {
+		args: { mac: 'string', name: 'string', start: 'string', stop: 'string', days: [], enabled: true },
+		call: function(req) { return feat.set_device_schedule(req.args ?? {}); }
+	},
+
+	del_device_schedule: {
+		args: { mac: 'string' },
+		call: function(req) { return feat.del_device_schedule(req.args ?? {}); }
+	},
+
+	set_device_limit: {
+		args: { mac: 'string', ip: 'string', down_mbps: 0, up_mbps: 0 },
+		call: function(req) { return feat.set_device_limit(req.args ?? {}); }
+	},
+
+	del_device_limit: {
+		args: { mac: 'string' },
+		call: function(req) { return feat.del_device_limit(req.args ?? {}); }
+	},
+
+	speedtest_status: {
+		call: function() { return feat.get_speedtest_status(); }
+	},
+
+	speedtest_start: {
+		call: function() { return feat.start_speedtest(); }
+	},
+
+	set_leds: {
+		args: { on: true, night_enabled: false, off_time: 'string', on_time: 'string' },
+		call: function(req) { return feat.set_leds(req.args ?? {}); }
+	},
+
+	set_sqm: {
+		args: { enabled: false, interface: 'string', down_mbps: 0, up_mbps: 0 },
+		call: function(req) {
+			if (!access('/etc/config/sqm'))
+				return { ok: false, error: 'SQM QoS package is not installed on this firmware.' };
+			const a = req.args ?? {};
+			const en = !!a.enabled;
+			const us = cursor(); us.load('sqm');
+			let qsid = null;
+			us.foreach('sqm', 'queue', (s) => { if (!qsid) qsid = s['.name']; });
+			if (!qsid) { qsid = 'eth1'; us.set('sqm', qsid, 'queue'); }
+
+			let iface = trim(`${a.interface ?? ''}`);
+			if (!length(iface) || iface == 'auto')
+				iface = read_sqm_cfg().auto_iface;
+			if (!match(iface, /^[a-z0-9._-]{1,20}$/))
+				return { ok: false, error: 'Invalid WAN interface name for SQM.' };
+
+			const down = +(a.down_mbps ?? 0);
+			const up = +(a.up_mbps ?? 0);
+			if (en && (down < 1 || down > 1000 || up < 1 || up > 1000))
+				return { ok: false, error: 'SQM Download & Upload speeds must be 1 to 1000 Mbps.' };
+
+			us.set('sqm', qsid, 'enabled', en ? '1' : '0');
+			us.set('sqm', qsid, 'interface', iface);
+			if (down > 0) us.set('sqm', qsid, 'download', `${int(down * 1000)}`);
+			if (up > 0) us.set('sqm', qsid, 'upload', `${int(up * 1000)}`);
+			us.set('sqm', qsid, 'qdisc', 'cake');
+			us.set('sqm', qsid, 'script', 'piece_of_cake.qos');
+			us.set('sqm', qsid, 'linklayer', 'none');
+			us.commit('sqm');
+
+			// CAKE cannot shape packets bypassed to EN7528 Hardware PPE; disable/restore offload cleanly
+			const uf = cursor(); uf.load('firewall');
+			uf.set('firewall', '@defaults[0]', 'flow_offloading', en ? '0' : '1');
+			uf.set('firewall', '@defaults[0]', 'flow_offloading_hw', en ? '0' : '1');
+			uf.commit('firewall');
+
+			const cmd = en
+				? '/etc/init.d/firewall reload >/dev/null 2>&1; /etc/init.d/sqm enable >/dev/null 2>&1; /etc/init.d/sqm restart >/dev/null 2>&1 &'
+				: '/etc/init.d/sqm stop >/dev/null 2>&1; /etc/init.d/sqm disable >/dev/null 2>&1; /etc/init.d/firewall reload >/dev/null 2>&1 &';
+			const ph = popen(cmd, 'r');
+			if (ph) ph.close();
+			return { ok: true, enabled: en, interface: iface, down_mbps: int(down), up_mbps: int(up), ppe_hw: !en };
+		}
+	},
+
+	nas_set: {
+		args: { enabled: false, access: 'string', password: 'string', readonly: false },
+		call: function(req) {
+			if (!access('/usr/sbin/cortex-nas'))
+				return { ok: false, error: 'USB file sharing is not installed.' };
+			const a = req.args ?? {};
+			const acc = lc(trim(`${a.access ?? 'password'}`));
+			if (acc != 'password' && acc != 'guest')
+				return { ok: false, error: 'Access mode must be password or guest.' };
+			const pw = `${a.password ?? ''}`;
+			if (length(pw) && (length(pw) < 8 || length(pw) > 64 || feat.has_ctrl(pw)))
+				return { ok: false, error: 'NAS password must be 8 to 64 printable characters.' };
+
+			const c = cursor(); c.load('cortex-nas');
+			if (!c.get('cortex-nas', 'main')) c.set('cortex-nas', 'main', 'settings');
+			c.set('cortex-nas', 'main', 'enabled', a.enabled ? '1' : '0');
+			c.set('cortex-nas', 'main', 'access', acc);
+			if (length(pw)) c.set('cortex-nas', 'main', 'password', pw);
+			c.set('cortex-nas', 'main', 'readonly', a.readonly ? '1' : '0');
+			c.save('cortex-nas');
+			c.commit('cortex-nas');
+
+			const ph = popen('/usr/sbin/cortex-nas sync >/dev/null 2>&1', 'r');
+			if (ph) ph.close();
+			return { ok: true };
+		}
+	},
+
+	nas_eject: {
+		args: { device: 'string' },
+		call: function(req) {
+			if (!access('/usr/sbin/cortex-nas'))
+				return { ok: false, error: 'USB file sharing is not installed.' };
+			const d = trim(`${req?.args?.device ?? ''}`);
+			if (!match(d, /^\/dev\/sd[a-z]+[0-9]*$/))
+				return { ok: false, error: 'Invalid USB storage partition.' };
+			const ph = popen(`/usr/sbin/cortex-nas eject ${feat.sh_quote(d)} 2>/dev/null`, 'r');
+			const out = ph ? (ph.read('all') ?? '') : '';
+			if (ph) ph.close();
+			try {
+				const r = json(out);
+				if (type(r) == 'object') return r;
+			} catch (e) {}
+			return { ok: false, error: 'Could not safely eject USB drive.' };
 		}
 	}
 };

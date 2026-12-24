@@ -1,0 +1,6 @@
+#!/usr/bin/ucode -S
+'use strict';
+
+import { sync_boot_and_timers } from 'absnet.features';
+
+sync_boot_and_timers();

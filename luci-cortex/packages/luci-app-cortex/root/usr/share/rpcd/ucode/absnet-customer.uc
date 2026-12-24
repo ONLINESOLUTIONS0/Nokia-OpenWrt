@@ -11,6 +11,7 @@ import { log } from 'math';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
 import { crypt, getspnam } from 'luci.core';
+import * as feat from 'absnet.features';
 
 function verify_root_password(pw) {
 	if (type(pw) != 'string' || !length(pw))
@@ -285,16 +286,21 @@ function read_clients(acc) {
 	const by_mac = {};
 	for (let l in leases) by_mac[l.mac] = l;
 	const live_macs = {};
+	const guest_macs = {};
 	const order = [];
-	const ph = popen('ip -4 neigh show dev br-lan 2>/dev/null', 'r');
-	if (ph) {
+	for (let dev in [ 'br-lan', 'br-guest' ]) {
+		const ph = popen(`ip -4 neigh show dev ${dev} 2>/dev/null`, 'r');
+		if (!ph) continue;
 		for (let line = ph.read('line'); length(line); line = ph.read('line')) {
 			const m = match(trim(line), /^([0-9.]+)[ \t]+lladdr[ \t]+([0-9a-fA-F:]{17})[ \t]+([A-Z]+)/);
 			if (!m) continue;
 			const ip = m[1], mac = lc(m[2]), st = m[3];
 			if (st != 'REACHABLE' && st != 'DELAY' && st != 'PROBE') continue;
-			live_macs[mac] = ip;
-			push(order, mac);
+			if (!live_macs[mac]) {
+				live_macs[mac] = ip;
+				push(order, mac);
+			}
+			if (dev == 'br-guest') guest_macs[mac] = true;
 		}
 		ph.close();
 	}
@@ -323,6 +329,7 @@ function read_clients(acc) {
 			mac: mu,
 			type: wm ? 'wifi' : 'wired',
 			signal: wm ? wm.signal : null,
+			guest: !!guest_macs[mac],
 			blacklisted: !!bset[mu],
 			whitelisted: !!wset[mu],
 			blocked
@@ -526,7 +533,7 @@ const methods = {
 			const radios = [];
 			const seen = {};
 			u.foreach('wireless', 'wifi-iface', (s) => {
-				if (s.mode != 'ap') return;
+				if (s.mode != 'ap' || s.network == 'abs_guest') return;
 				const band = band_of_radio(u, s.device);
 				const rdev = u.get_all('wireless', s.device) ?? {};
 				const enabled = (s.disabled != '1' && rdev.disabled != '1');
@@ -557,7 +564,15 @@ const methods = {
 				access_mode: acc.mode,
 				ports,
 				radios,
-				clients
+				clients,
+				hw_load: feat.read_hw_load(),
+				smart_wifi: feat.get_smart_wifi(),
+				guest_wifi: feat.get_guest_wifi(),
+				wifi_schedule: feat.get_wifi_schedule(),
+				family_filter: feat.get_family_filter(false),
+				dev_controls: feat.get_device_controls(),
+				leds: feat.get_leds(),
+				speedtest: feat.get_speedtest_status()
 			};
 		}
 	},
@@ -574,7 +589,7 @@ const methods = {
 				push(radios, { device: rn, band, is5: match(band, /5/) != null, country: `${r.country ?? 'IN'}` });
 			});
 			u.foreach('wireless', 'wifi-iface', (s) => {
-				if (s.mode != 'ap') return;
+				if (s.mode != 'ap' || s.network == 'abs_guest') return;
 				const sid = s['.name'];
 				const rdev = u.get_all('wireless', s.device) ?? {};
 				const band = band_of_radio(u, s.device);
@@ -602,7 +617,15 @@ const methods = {
 					enabled: (s.disabled != '1' && rdev.disabled != '1')
 				});
 			});
-			return { ok: true, ssid_prefix: SSID_PREFIX, radios, networks: out };
+			return {
+				ok: true,
+				ssid_prefix: SSID_PREFIX,
+				radios,
+				networks: out,
+				smart_wifi: feat.get_smart_wifi(),
+				guest_wifi: feat.get_guest_wifi(),
+				wifi_schedule: feat.get_wifi_schedule()
+			};
 		}
 	},
 
@@ -896,7 +919,14 @@ const methods = {
 	get_access: {
 		call: function() {
 			const acc = read_access();
-			return { ok: true, mode: acc.mode, blacklist: acc.blacklist, whitelist: acc.whitelist };
+			return {
+				ok: true,
+				mode: acc.mode,
+				blacklist: acc.blacklist,
+				whitelist: acc.whitelist,
+				family_filter: feat.get_family_filter(false),
+				dev_controls: feat.get_device_controls()
+			};
 		}
 	},
 
@@ -1307,7 +1337,7 @@ const methods = {
 			const uw = cursor(); uw.load('wireless');
 			const wifi = [];
 			uw.foreach('wireless', 'wifi-iface', (s) => {
-				if (s.mode != 'ap') return;
+				if (s.mode != 'ap' || s.network == 'abs_guest') return;
 				const rdev = uw.get_all('wireless', s.device) ?? {};
 				push(wifi, {
 					band: band_of_radio(uw, s.device),
@@ -1460,6 +1490,59 @@ const methods = {
 
 			return { ok: true };
 		}
+	},
+
+	set_smart_wifi: {
+		args: { band_steering: true, kv_roaming: true, fast_roaming: false },
+		call: function(req) { return feat.set_smart_wifi(req.args ?? {}); }
+	},
+
+	set_guest_wifi: {
+		args: { enabled: false, ssid: 'string', key: 'string', encryption: 'string', band: 'string', maxassoc: 'string', isolate: true, duration_hours: 0 },
+		call: function(req) { return feat.set_guest_wifi(req.args ?? {}, true); }
+	},
+
+	set_wifi_schedule: {
+		args: { enabled: false, off_time: 'string', on_time: 'string' },
+		call: function(req) { return feat.set_wifi_schedule(req.args ?? {}); }
+	},
+
+	set_family_filter: {
+		args: { mode: 'string' },
+		call: function(req) { return feat.set_family_filter(req.args ?? {}, false); }
+	},
+
+	set_device_schedule: {
+		args: { mac: 'string', name: 'string', start: 'string', stop: 'string', days: [], enabled: true },
+		call: function(req) { return feat.set_device_schedule(req.args ?? {}); }
+	},
+
+	del_device_schedule: {
+		args: { mac: 'string' },
+		call: function(req) { return feat.del_device_schedule(req.args ?? {}); }
+	},
+
+	set_device_limit: {
+		args: { mac: 'string', ip: 'string', down_mbps: 0, up_mbps: 0 },
+		call: function(req) { return feat.set_device_limit(req.args ?? {}); }
+	},
+
+	del_device_limit: {
+		args: { mac: 'string' },
+		call: function(req) { return feat.del_device_limit(req.args ?? {}); }
+	},
+
+	speedtest_status: {
+		call: function() { return feat.get_speedtest_status(); }
+	},
+
+	speedtest_start: {
+		call: function() { return feat.start_speedtest(); }
+	},
+
+	set_leds: {
+		args: { on: true, night_enabled: false, off_time: 'string', on_time: 'string' },
+		call: function(req) { return feat.set_leds(req.args ?? {}); }
 	}
 };
 
