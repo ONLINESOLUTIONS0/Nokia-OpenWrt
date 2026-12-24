@@ -4,7 +4,7 @@
 // Not granted to absnet-customer ("admin").
 'use strict';
 
-import { readfile, popen, glob } from 'fs';
+import { readfile, popen, glob, stat, unlink, access } from 'fs';
 import { log } from 'math';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
@@ -30,6 +30,38 @@ const ALLOWED_TZ = {
 };
 const CRON_FILE = '/etc/crontabs/root';
 const CRON_TAG = '# ABSNET-AUTO-REBOOT';
+
+function root_has_password() {
+	const raw = readfile('/etc/shadow') ?? '';
+	for (let line in split(raw, '\n')) {
+		if (index(line, 'root:') != 0) continue;
+		const parts = split(line, ':');
+		const h = `${parts[1] ?? ''}`;
+		return length(h) > 0 && h != '!' && h != '*' && h != '!!' && h != 'x';
+	}
+	return false;
+}
+
+function verify_firmware_img(p) {
+	const st = stat(p);
+	if (!st || st.type != 'file' || st.size < 4194304 || st.size > 67108864) {
+		unlink(p);
+		return { ok: false, error: 'Uploaded file is missing or not a valid firmware image size (4–64 MB).' };
+	}
+	const ph = popen(`/sbin/sysupgrade -T ${sh_quote(p)} 2>&1`, 'r');
+	if (!ph) return { ok: false, error: 'Failed to launch sysupgrade verification.' };
+	const out = trim(ph.read('all') ?? '');
+	const rc = ph.close();
+	if (rc != 0) {
+		unlink(p);
+		return { ok: false, error: length(out) ? out : 'Firmware verification failed (incompatible or corrupt image).' };
+	}
+	const ph_sum = popen(`sha256sum ${sh_quote(p)} 2>/dev/null`, 'r');
+	const sum_raw = ph_sum ? trim(ph_sum.read('all') ?? '') : '';
+	if (ph_sum) ph_sum.close();
+	const m = match(sum_raw, /^([0-9a-fA-F]{64})\b/);
+	return { ok: true, size: st.size, sha256: m ? lc(m[1]) : '', output: out };
+}
 
 function sh_quote(s) {
 	return "'" + replace(`${s ?? ''}`, /'/g, "'\\''") + "'";
@@ -727,8 +759,14 @@ const methods = {
 			const uuh = cursor(); uuh.load('uhttpd');
 			const fw_w4 = uf.get_all('firewall', 'cortex_wan_web4');
 			const fw_w6 = uf.get_all('firewall', 'cortex_wan_web6');
-			const wan_web_open = (fw_w4 && fw_w4.enabled != '0') || (fw_w6 && fw_w6.enabled != '0');
+			const wan_web_v4 = !!(fw_w4 && fw_w4.enabled != '0');
+			const wan_web_v6 = !!(fw_w6 && fw_w6.enabled != '0');
+			const wan_web_open = wan_web_v4 || wan_web_v6;
 			const remote_web_blocked = !wan_web_open && (uuh.get('uhttpd', 'main', 'rfc1918_filter') != '0');
+			const ug = cursor();
+			const has_gpon_cfg = !!access('/etc/config/g2425g-gpon');
+			if (has_gpon_cfg) ug.load('g2425g-gpon');
+			const gid = has_gpon_cfg ? (ug.get_all('g2425g-gpon', 'identity') ?? {}) : {};
 			const sys_s = us.get_all('system', '@system[0]') ?? {};
 			const ntp_s = us.get_all('system', 'ntp') ?? {};
 			const ph_cw = popen('pidof easycwmpd >/dev/null 2>&1', 'r');
@@ -791,6 +829,17 @@ const methods = {
 					local_time: read_local_time()
 				},
 				cron_reboot: read_auto_reboot(),
+				root_has_password: root_has_password(),
+				wan_web: { ipv4: wan_web_v4, ipv6: wan_web_v6 },
+				gpon_id: {
+					available: has_gpon_cfg,
+					serial: `${gid.serial ?? ''}`,
+					hwver: `${gid.hw_version ?? ''}`,
+					oui: `${gid.oui ?? ''}`,
+					loid: `${gid.loid ?? ''}`,
+					ploam_set: length(`${gid.ploam_password ?? ''}`) > 0,
+					loidpw_set: length(`${gid.loid_password ?? ''}`) > 0
+				},
 				remote_web_blocked,
 				ports,
 				radios,
@@ -2078,6 +2127,125 @@ const methods = {
 			const ph = popen(`(sleep 1; /sbin/sysupgrade -r ${p} && rm -f ${p} && /sbin/reboot) >/dev/null 2>&1 &`, 'r');
 			if (ph) ph.close();
 			return { ok: true };
+		}
+	},
+
+	set_wan_web: {
+		args: { ipv4: false, ipv6: false },
+		call: function(req) {
+			const a = req.args ?? {};
+			const v4 = !!a.ipv4;
+			const v6 = !!a.ipv6;
+			if ((v4 || v6) && !root_has_password())
+				return { ok: false, error: 'Set a root password before enabling WAN web login.' };
+
+			const uf = cursor(); uf.load('firewall');
+			for (let pair in [ [ 4, v4 ], [ 6, v6 ] ]) {
+				const n = pair[0];
+				const want = pair[1];
+				const sid = `cortex_wan_web${n}`;
+				if (!want) {
+					if (uf.get('firewall', sid)) uf.delete('firewall', sid);
+					continue;
+				}
+				if (!uf.get('firewall', sid)) uf.set('firewall', sid, 'rule');
+				uf.set('firewall', sid, 'name', `Allow-Cortex-Web-WAN-IPv${n}`);
+				uf.set('firewall', sid, 'src', 'wan');
+				uf.set('firewall', sid, 'proto', 'tcp');
+				uf.set('firewall', sid, 'dest_port', '443');
+				uf.set('firewall', sid, 'family', `ipv${n}`);
+				uf.set('firewall', sid, 'target', 'ACCEPT');
+				uf.delete('firewall', sid, 'enabled');
+			}
+			uf.commit('firewall');
+			const ph = popen('/etc/init.d/firewall reload >/dev/null 2>&1 &', 'r');
+			if (ph) ph.close();
+			return { ok: true, ipv4: v4, ipv6: v6 };
+		}
+	},
+
+	set_gpon_id: {
+		args: {
+			serial: 'string',
+			ploam: 'string',
+			hwver: 'string',
+			oui: 'string',
+			loid: 'string',
+			loidpw: 'string',
+			clear_ploam: false,
+			clear_loidpw: false
+		},
+		call: function(req) {
+			if (!access('/etc/config/g2425g-gpon'))
+				return { ok: false, error: 'GPON identity config is not present on this firmware.' };
+			const a = req.args ?? {};
+			const serial = uc(trim(`${a.serial ?? ''}`));
+			const ploam = `${a.ploam ?? ''}`;
+			const hwver = trim(`${a.hwver ?? ''}`);
+			const oui = uc(trim(`${a.oui ?? ''}`));
+			const loid = trim(`${a.loid ?? ''}`);
+			const loidpw = `${a.loidpw ?? ''}`;
+
+			if (length(serial) && !match(serial, /^[A-Za-z0-9]{4}[0-9A-Fa-f]{8}$/))
+				return { ok: false, error: 'ONU Serial must be 4 letters/digits followed by 8 hex digits (e.g. ALCL1234ABCD).' };
+			if (length(ploam) && !match(ploam, /^[\x20-\x7e]{1,36}$/) && !match(ploam, /^[0-9A-Fa-f]{1,72}$/))
+				return { ok: false, error: 'PLOAM password must be up to 36 ASCII characters or 72 hex digits.' };
+			if (length(hwver) && !match(hwver, /^[A-Za-z0-9._-]{1,14}$/))
+				return { ok: false, error: 'Hardware Version must be up to 14 letters, digits, dots, dashes, or underscores.' };
+			if (length(oui) && !match(oui, /^[0-9A-Fa-f]{6}$/))
+				return { ok: false, error: 'OUI must be exactly 6 hexadecimal digits.' };
+			if (length(loid) && !match(loid, /^[\x21-\x7e]{1,24}$/))
+				return { ok: false, error: 'LOID must be up to 24 printable characters with no spaces.' };
+			if (length(loidpw) && !match(loidpw, /^[\x20-\x7e]{1,12}$/))
+				return { ok: false, error: 'LOID password must be up to 12 printable characters.' };
+
+			const u = cursor(); u.load('g2425g-gpon');
+			if (!u.get('g2425g-gpon', 'identity')) u.set('g2425g-gpon', 'identity', 'identity');
+			if (length(serial)) u.set('g2425g-gpon', 'identity', 'serial', serial);
+			else u.delete('g2425g-gpon', 'identity', 'serial');
+			if (length(hwver)) u.set('g2425g-gpon', 'identity', 'hw_version', hwver);
+			else u.delete('g2425g-gpon', 'identity', 'hw_version');
+			if (length(oui)) u.set('g2425g-gpon', 'identity', 'oui', oui);
+			else u.delete('g2425g-gpon', 'identity', 'oui');
+			if (length(loid)) u.set('g2425g-gpon', 'identity', 'loid', loid);
+			else u.delete('g2425g-gpon', 'identity', 'loid');
+			if (a.clear_ploam) u.delete('g2425g-gpon', 'identity', 'ploam_password');
+			else if (length(ploam)) u.set('g2425g-gpon', 'identity', 'ploam_password', ploam);
+			if (a.clear_loidpw) u.delete('g2425g-gpon', 'identity', 'loid_password');
+			else if (length(loidpw)) u.set('g2425g-gpon', 'identity', 'loid_password', loidpw);
+			u.commit('g2425g-gpon');
+
+			const cmd = 'chmod 600 /etc/config/g2425g-gpon 2>/dev/null; ([ -x /etc/init.d/g2425g-omci ] && /etc/init.d/g2425g-omci reload; [ -x /etc/init.d/g2425g-fibre ] && /etc/init.d/g2425g-fibre reload; [ -x /etc/init.d/g2425g-cwmp ] && /etc/init.d/g2425g-cwmp reload) >/dev/null 2>&1 &';
+			const ph = popen(cmd, 'r');
+			if (ph) ph.close();
+			return { ok: true, serial, hwver, oui, loid };
+		}
+	},
+
+	flash_firmware: {
+		args: { action: 'string', keep_settings: true },
+		call: function(req) {
+			const a = req.args ?? {};
+			const p = '/tmp/absnet-firmware.bin';
+			const act = lc(trim(`${a.action ?? 'verify'}`));
+			if (act == 'cancel') {
+				unlink(p);
+				return { ok: true };
+			}
+			if (act == 'verify')
+				return verify_firmware_img(p);
+			if (act == 'flash') {
+				const v = verify_firmware_img(p);
+				if (!v.ok) return v;
+				const keep = (a.keep_settings !== false);
+				const fargs = keep ? `-v ${sh_quote(p)}` : `-n -v ${sh_quote(p)}`;
+				const ph = popen(`/sbin/start-stop-daemon -S -b -x /sbin/sysupgrade -- ${fargs} >/dev/null 2>&1`, 'r');
+				const rc = ph ? ph.close() : 1;
+				if (rc != 0)
+					return { ok: false, error: 'Failed to start sysupgrade.' };
+				return { ok: true, flashing: true, keep_settings: keep, sha256: v.sha256 };
+			}
+			return { ok: false, error: 'Invalid action (use verify, flash, or cancel).' };
 		}
 	},
 

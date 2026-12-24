@@ -4,6 +4,9 @@
 'require dom';
 'require ui';
 'require cortex.qr as qr';
+'require cortex.slot as slotMod';
+'require cortex.update as updMod';
+'require cortex.hw as hwMod';
 
 /*
  * ABSNet Root Console — Nokia G-2425G-A–style streamlined super-admin UI.
@@ -49,6 +52,9 @@ const callSetDevName = rpc.declare({ object: 'absnet.root', method: 'set_device_
 const callSetTime = rpc.declare({ object: 'absnet.root', method: 'set_time', params: [ 'zonename', 'ntp_enabled', 'ntp_servers' ], expect: { '': {} } });
 const callSetAutoReboot = rpc.declare({ object: 'absnet.root', method: 'set_auto_reboot', params: [ 'enabled', 'freq', 'dow', 'hour', 'min' ], expect: { '': {} } });
 const callRestoreBackup = rpc.declare({ object: 'absnet.root', method: 'restore_backup', expect: { '': {} } });
+const callSetWanWeb = rpc.declare({ object: 'absnet.root', method: 'set_wan_web', params: [ 'ipv4', 'ipv6' ], expect: { '': {} } });
+const callSetGponId = rpc.declare({ object: 'absnet.root', method: 'set_gpon_id', params: [ 'serial', 'ploam', 'hwver', 'oui', 'loid', 'loidpw', 'clear_ploam', 'clear_loidpw' ], expect: { '': {} } });
+const callFlashFirmware = rpc.declare({ object: 'absnet.root', method: 'flash_firmware', params: [ 'action', 'keep_settings' ], expect: { '': {} } });
 const callFactoryReset = rpc.declare({ object: 'absnet.root', method: 'factory_reset', params: [ 'confirm' ], expect: { '': {} } });
 
 const TIMEZONES = [
@@ -70,6 +76,7 @@ const SIMPLE_MENU = [
 	{ id: 'lanports', icon: 'network', label: 'LAN & Ports', children: [] },
 	{ id: 'tailscale', icon: 'waypoints', label: 'Tailscale', children: [] },
 	{ id: 'tr069', icon: 'shield', label: 'TR-069 / ACS', children: [] },
+	{ id: 'voice', icon: 'phone', label: 'Voice (VoIP)', children: [] },
 	{ id: 'system', icon: 'server-cog', label: 'System', children: [] }
 ];
 
@@ -236,15 +243,21 @@ return baseclass.extend({
 	load() {
 		return Promise.all([
 			callAll().catch(() => null),
-			callSlot().catch(() => null),
-			callTsStatus().catch(() => null)
+			slotMod.status().catch(() => null),
+			callTsStatus().catch(() => null),
+			hwMod.gpon().catch(() => null),
+			hwMod.gponStatus().catch(() => null),
+			updMod.status().catch(() => null)
 		]);
 	},
 
-	render([ data, slot, ts ], mode) {
-		this.d = data || { system: {}, optical: {}, ifstats: [], wan_status: {}, wan_rows: [], lan: {}, ports: [], radios: [], wifi: [], portfwds: [], access: { mode: 'blacklist', blacklist: [], whitelist: [] }, security: { dmz: {}, firewall: {} }, clients: [], tr069: {}, apps: { upnp: {}, ddns: {}, voice: {} }, services: {} };
+	render([ data, slot, ts, gponHw, gponSt, upd ], mode) {
+		this.d = data || { system: {}, optical: {}, ifstats: [], wan_status: {}, wan_rows: [], lan: {}, ports: [], radios: [], wifi: [], portfwds: [], access: { mode: 'blacklist', blacklist: [], whitelist: [] }, security: { dmz: {}, firewall: {} }, clients: [], tr069: {}, apps: { upnp: {}, ddns: {}, voice: {} }, services: {}, wan_web: { ipv4: false, ipv6: false }, gpon_id: { available: false } };
 		this.slot = slot || null;
 		this.ts = ts || { installed: false };
+		this.gponHw = gponHw || null;
+		this.gponSt = gponSt || null;
+		this.upd = upd || null;
 		this.simple = (mode !== 'advanced');
 		this.tab = 'overview';
 		this.sub = '';
@@ -274,8 +287,9 @@ return baseclass.extend({
 		]);
 		this.headerMeta = E('div', { 'class': 'abc-subbar' });
 		this.mobSub = E('div', { 'class': 'nk-mob-sub' });
+		this.slotBanner = E('div', { 'class': 'abr-slot-banner', 'hidden': '' });
 		this.body = E('div', { 'class': 'abc-body' });
-		this.main = E('div', { 'class': 'abc-main' }, [ this.headerMeta, this.mobSub, this.body ]);
+		this.main = E('div', { 'class': 'abc-main' }, [ this.headerMeta, this.mobSub, this.slotBanner, this.body ]);
 		this.root = E('div', { 'class': 'abc-wrap abc-shell abr-wrap' }, [ this.sidebar, this.main ]);
 
 		this.drawHeader();
@@ -321,13 +335,66 @@ return baseclass.extend({
 	},
 
 	refreshAll() {
-		return Promise.all([ callAll().catch(() => null), callSlot().catch(() => null), callTsStatus().catch(() => null) ]).then(([ d, sl, ts ]) => {
+		return Promise.all([
+			callAll().catch(() => null),
+			slotMod.status().catch(() => null),
+			callTsStatus().catch(() => null),
+			hwMod.gpon().catch(() => null),
+			hwMod.gponStatus().catch(() => null),
+			updMod.status().catch(() => null)
+		]).then(([ d, sl, ts, gponHw, gponSt, upd ]) => {
 			if (d && d.ok) this.d = d;
 			if (sl) this.slot = sl;
 			if (ts) this.ts = ts;
+			if (gponHw) this.gponHw = gponHw;
+			if (gponSt) this.gponSt = gponSt;
+			if (upd) this.upd = upd;
 			this.drawHeader();
 			this.drawBody();
 		});
+	},
+
+	drawSlotBanner() {
+		if (!this.slotBanner) return;
+		if (this.slotBanner._tick) {
+			window.clearInterval(this.slotBanner._tick);
+			this.slotBanner._tick = null;
+		}
+		if (!slotMod.isTrial(this.slot)) {
+			dom.content(this.slotBanner, []);
+			this.slotBanner.hidden = true;
+			return;
+		}
+		const msgEl = E('p', { 'class': 'abc-info-p', 'style': 'margin:4px 0 0' }, [ slotMod.countdown(this.slot) ]);
+		const onSlotChange = (s) => {
+			if (s) this.slot = s;
+			this.drawHeader();
+			this.drawBody();
+		};
+		dom.content(this.slotBanner, [
+			E('div', { 'class': 'abc-card abc-bridge-box', 'style': 'margin-bottom:14px' }, [
+				E('div', { 'class': 'abc-card-h' }, [
+					E('div', { 'class': 'abc-card-t' }, [ ic('triangle-alert'), E('strong', {}, [ _('Trial Boot Active — ABSNet OS (Slot B)') ]) ]),
+					E('span', { 'class': 'abc-badge fair' }, [ _('Trial Boot') ])
+				]),
+				msgEl,
+				E('div', { 'class': 'abr-sys-acts' }, [
+					E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => slotMod.keep(onSlotChange) }, [ ic('check'), _('Keep ABSNet OS') ]),
+					this.slot?.deadman?.armed ? E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => slotMod.more(onSlotChange) }, [ ic('clock'), _('More Time') ]) : '',
+					E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => slotMod.revert() }, [ ic('rotate-ccw'), _('Return to Stock') ]),
+					E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => this.go('system', 'backup') }, [ ic('hard-drive'), _('Slot Details') ])
+				])
+			])
+		]);
+		this.slotBanner.hidden = false;
+		this.slotBanner._tick = window.setInterval(() => {
+			if (!this.slotBanner.isConnected || !slotMod.isTrial(this.slot)) {
+				window.clearInterval(this.slotBanner._tick);
+				this.slotBanner._tick = null;
+				return;
+			}
+			msgEl.textContent = slotMod.countdown(this.slot);
+		}, 15000);
 	},
 
 	drawHeader() {
@@ -381,6 +448,7 @@ return baseclass.extend({
 			dom.content(this.mobSub, []);
 			this.mobSub.hidden = true;
 		}
+		this.drawSlotBanner();
 	},
 
 	drawNav() {
@@ -428,6 +496,7 @@ return baseclass.extend({
 			if (this.tab == 'lanports') return this.drawSimpleLanPorts();
 			if (this.tab == 'tailscale') { this.sub = 'tailscale'; return this.drawApplication(); }
 			if (this.tab == 'tr069') { this.sub = 'tr069'; return this.drawApplication(); }
+			if (this.tab == 'voice') { this.sub = 'voice'; return this.drawApplication(); }
 			if (this.tab == 'system') return this.drawSimpleSystemModern();
 			return this.drawSimpleHome();
 		}
@@ -449,6 +518,41 @@ return baseclass.extend({
 		const wfPrimary = wifi.filter((w) => w.primary);
 		const wfList = wfPrimary.length ? wfPrimary : wifi;
 		const clients = this.d.clients || [];
+		if (sub == 'ddns') {
+			const dd = this.d.apps?.ddns || {};
+			const chkEn = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': dd.enabled ? '' : null });
+			const selSvc = E('select', { 'class': 'cbi-input-select' }, DDNS_PROVIDERS.map(([ v, l ]) => E('option', { 'value': v, 'selected': dd.service_name == v ? '' : null }, [ l ])));
+			const inDom = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': 'home.duckdns.org', 'value': dd.domain || '' });
+			const inUser = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': dd.username || '' });
+			const inPass = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'new-password', 'placeholder': dd.password_set ? _('Keep existing') : _('Password / Token') });
+			const eyeBtn = E('button', { 'type': 'button', 'class': 'abc-eye', 'aria-label': _('Show password'), 'click': () => { inPass.type = inPass.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
+			return dom.content(this.body, [
+				E('div', {}, [ bar ]),
+				E('div', { 'class': 'abc-card', 'style': 'max-width:660px' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ _('Dynamic DNS (DDNS)') ]) ]),
+						E('div', { 'style': 'display:flex;gap:10px;align-items:center' }, [
+							E('span', { 'class': `abc-badge ${dd.enabled ? 'strong' : 'fair'}` }, [ dd.enabled ? _('Enabled') : _('Disabled') ]),
+							togRow(chkEn, _('Enabled'))
+						])
+					]),
+					E('p', { 'class': 'abc-info-p' }, [ _('Maps your changing public WAN IP to a fixed hostname for CCTV, Port Forwarding, or remote access.') ]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Service Provider') ]), selSvc ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Hostname / Domain') ]), inDom ])
+					]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Username') ]), inUser ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Password / Token') ]), E('div', { 'class': 'abc-pw' }, [ inPass, eyeBtn ]) ])
+					]),
+					E('div', { 'class': 'abc-actions' }, [ E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetDdns(chkEn.checked, selSvc.value, inDom.value, inUser.value, inPass.value).then((r) => {
+						if (!r?.ok) return this.toast(r?.error || _('Save failed.'), false);
+						inPass.value = ''; this.toast(r.enabled ? _('DDNS saved and enabled.') : _('DDNS disabled.'), true); this.refreshAll();
+					}) }, [ ic('check'), _('Save DDNS') ]) ])
+				])
+			]);
+		}
+
 		const ports = this.d.ports || [];
 		const online = !!ws.up;
 		const wifiCnt = clients.filter((c) => c.type == 'wifi').length;
@@ -643,7 +747,8 @@ return baseclass.extend({
 			E('button', { 'type': 'button', 'class': sub == 'lan' ? 'active' : '', 'click': () => { this.simpleLanSub = 'lan'; this.drawSimpleLanPorts(); } }, [ _('LAN & DHCP') ]),
 			E('button', { 'type': 'button', 'class': sub == 'fwd' ? 'active' : '', 'click': () => { this.simpleLanSub = 'fwd'; this.drawSimpleLanPorts(); } }, [ _('Port Forwarding') ]),
 			E('button', { 'type': 'button', 'class': sub == 'sec' ? 'active' : '', 'click': () => { this.simpleLanSub = 'sec'; this.drawSimpleLanPorts(); } }, [ _('Firewall & DMZ') ]),
-			E('button', { 'type': 'button', 'class': sub == 'upnp' ? 'active' : '', 'click': () => { this.simpleLanSub = 'upnp'; this.drawSimpleLanPorts(); } }, [ _('UPnP & Ports') ])
+			E('button', { 'type': 'button', 'class': sub == 'upnp' ? 'active' : '', 'click': () => { this.simpleLanSub = 'upnp'; this.drawSimpleLanPorts(); } }, [ _('UPnP & Ports') ]),
+			E('button', { 'type': 'button', 'class': sub == 'ddns' ? 'active' : '', 'click': () => { this.simpleLanSub = 'ddns'; this.drawSimpleLanPorts(); } }, [ _('DDNS') ])
 		]);
 
 		if (sub == 'lan') {
@@ -693,6 +798,41 @@ return baseclass.extend({
 							this.toast(r.enabled ? _('DMZ enabled for %s.').format(r.ipaddr) : _('DMZ disabled.'), true); this.refreshAll();
 						}) }, [ ic('check'), _('Save DMZ') ]) ])
 					])
+				])
+			]);
+		}
+
+		if (sub == 'ddns') {
+			const dd = this.d.apps?.ddns || {};
+			const chkEn = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': dd.enabled ? '' : null });
+			const selSvc = E('select', { 'class': 'cbi-input-select' }, DDNS_PROVIDERS.map(([ v, l ]) => E('option', { 'value': v, 'selected': dd.service_name == v ? '' : null }, [ l ])));
+			const inDom = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': 'home.duckdns.org', 'value': dd.domain || '' });
+			const inUser = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': dd.username || '' });
+			const inPass = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'new-password', 'placeholder': dd.password_set ? _('Keep existing') : _('Password / Token') });
+			const eyeBtn = E('button', { 'type': 'button', 'class': 'abc-eye', 'aria-label': _('Show password'), 'click': () => { inPass.type = inPass.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
+			return dom.content(this.body, [
+				E('div', {}, [ bar ]),
+				E('div', { 'class': 'abc-card', 'style': 'max-width:660px' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ _('Dynamic DNS (DDNS)') ]) ]),
+						E('div', { 'style': 'display:flex;gap:10px;align-items:center' }, [
+							E('span', { 'class': `abc-badge ${dd.enabled ? 'strong' : 'fair'}` }, [ dd.enabled ? _('Enabled') : _('Disabled') ]),
+							togRow(chkEn, _('Enabled'))
+						])
+					]),
+					E('p', { 'class': 'abc-info-p' }, [ _('Maps your changing public WAN IP to a fixed hostname for CCTV, Port Forwarding, or remote access.') ]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Service Provider') ]), selSvc ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Hostname / Domain') ]), inDom ])
+					]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Username') ]), inUser ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Password / Token') ]), E('div', { 'class': 'abc-pw' }, [ inPass, eyeBtn ]) ])
+					]),
+					E('div', { 'class': 'abc-actions' }, [ E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetDdns(chkEn.checked, selSvc.value, inDom.value, inUser.value, inPass.value).then((r) => {
+						if (!r?.ok) return this.toast(r?.error || _('Save failed.'), false);
+						inPass.value = ''; this.toast(r.enabled ? _('DDNS saved and enabled.') : _('DDNS disabled.'), true); this.refreshAll();
+					}) }, [ ic('check'), _('Save DDNS') ]) ])
 				])
 			]);
 		}
@@ -785,6 +925,94 @@ return baseclass.extend({
 						E('div', { 'class': 'nk-opt-tile' }, [ E('span', {}, [ _('Laser / Sync') ]), E('strong', {}, [ `${opt.laser || 'off'} · ${opt.synced ? _('Synced') : _('Unsynced')}` ]) ])
 					])
 				]),
+				(() => {
+					const ri = this.gponHw?.ri || {};
+					const gid = this.d.gpon_id || {};
+					const idsrc = this.gponSt?.onu?.identity_source || '';
+					const idBadge = (idsrc == 'uci' || idsrc == 'uci+ri' || idsrc == 'mixed') ? { txt: _('Custom Override'), cls: 'wifi' }
+						: idsrc == 'ri' ? { txt: _('Factory (RI)'), cls: 'strong' }
+						: idsrc == 'none' ? { txt: _('Not Loaded'), cls: 'blocked' }
+						: { txt: (gid.serial || gid.ploam_set || gid.loid) ? _('Override Saved') : _('Factory (RI)'), cls: (gid.serial || gid.ploam_set || gid.loid) ? 'wifi' : 'strong' };
+					const serCode = E('code', { 'style': 'padding:2px 8px;border-radius:6px;background:var(--abs-surface-soft);font-size:12.5px' }, [ ri.serial_masked || '-' ]);
+					let serShown = false;
+					const serBtn = ri.serial_masked ? E('button', { 'type': 'button', 'class': 'abs-pill-btn nk-sm-btn', 'click': () => {
+						if (serShown) {
+							serCode.textContent = ri.serial_masked;
+							serShown = false;
+							dom.content(serBtn, [ ic('eye'), _('Show') ]);
+							return;
+						}
+						hwMod.gponSerial().then((s) => {
+							if (!s) return this.toast(_('Could not read factory serial.'), false);
+							serCode.textContent = s;
+							serShown = true;
+							dom.content(serBtn, [ ic('eye-off'), _('Hide') ]);
+						});
+					} }, [ ic('eye'), _('Show') ]) : '';
+					const inSer = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'maxlength': '12', 'placeholder': _('Use factory serial (e.g. ALCL1234ABCD)'), 'value': gid.serial || '' });
+					const inPloam = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'new-password', 'placeholder': gid.ploam_set ? _('Saved — leave blank to keep') : _('Use factory / optional') });
+					const ploamEye = E('button', { 'type': 'button', 'class': 'abc-eye', 'aria-label': _('Show PLOAM password'), 'click': () => { inPloam.type = inPloam.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
+					const chkClrPloam = gid.ploam_set ? E('input', { 'type': 'checkbox', 'style': 'margin-right:6px' }) : null;
+					const inLoid = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'maxlength': '24', 'placeholder': _('Optional — for LOID OLTs'), 'value': gid.loid || '' });
+					const inLoidPw = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'new-password', 'placeholder': gid.loidpw_set ? _('Saved — leave blank to keep') : _('Optional') });
+					const loidEye = E('button', { 'type': 'button', 'class': 'abc-eye', 'aria-label': _('Show LOID password'), 'click': () => { inLoidPw.type = inLoidPw.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
+					const chkClrLoidPw = gid.loidpw_set ? E('input', { 'type': 'checkbox', 'style': 'margin-right:6px' }) : null;
+					const inHw = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'maxlength': '14', 'placeholder': _('Use factory'), 'value': gid.hwver || '' });
+					const inOui = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'maxlength': '6', 'placeholder': _('Use factory'), 'value': gid.oui || '' });
+					return E('div', { 'class': 'abc-card' }, [
+						E('div', { 'class': 'abc-card-h' }, [
+							E('div', { 'class': 'abc-card-t' }, [ ic('fingerprint'), E('strong', {}, [ _('ONT Identity & GPON Auth') ]) ]),
+							E('span', { 'class': `abc-badge ${idBadge.cls}` }, [ idBadge.txt ])
+						]),
+						ri.readable ? E('div', { 'class': 'abc-wifi-quick', 'style': 'margin-bottom:12px' }, [
+							kvRow(_('Vendor / Model'), `${ri.vendor_id || '-'} · ${ri.model || '-'}`),
+							kvRow(_('Hardware / Part'), `${ri.hardware || '-'}${ri.part_number ? ` · ${ri.part_number}` : ''}`),
+							E('div', { 'class': 'abc-wq-row' }, [
+								E('span', {}, [ _('Factory GPON Serial') ]),
+								E('div', { 'style': 'display:flex;gap:8px;align-items:center' }, [ serCode, serBtn ])
+							])
+						]) : '',
+						gid.available !== false ? E('div', {}, [
+							E('p', { 'class': 'abc-info-p' }, [ _('Leave fields blank to use this router\'s own factory identity. Saving reloads OMCI and restarts fibre registration if changed.') ]),
+							E('div', { 'class': 'abc-row2' }, [
+								E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('ONU Serial Number') ]), inSer ]),
+								E('div', { 'class': 'abc-field' }, [
+									E('label', {}, [ _('PLOAM Password / Reg ID') ]),
+									E('div', { 'class': 'abc-pw' }, [ inPloam, ploamEye ]),
+									chkClrPloam ? E('label', { 'class': 'abc-note', 'style': 'display:inline-flex;align-items:center;margin-top:4px;cursor:pointer' }, [ chkClrPloam, _('Clear saved PLOAM') ]) : ''
+								])
+							]),
+							E('div', { 'class': 'abc-row2' }, [
+								E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('LOID') ]), inLoid ]),
+								E('div', { 'class': 'abc-field' }, [
+									E('label', {}, [ _('LOID Password') ]),
+									E('div', { 'class': 'abc-pw' }, [ inLoidPw, loidEye ]),
+									chkClrLoidPw ? E('label', { 'class': 'abc-note', 'style': 'display:inline-flex;align-items:center;margin-top:4px;cursor:pointer' }, [ chkClrLoidPw, _('Clear saved LOID password') ]) : ''
+								])
+							]),
+							E('div', { 'class': 'abc-row2' }, [
+								E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Hardware Version (Optional)') ]), inHw ]),
+								E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('OUI (6 Hex Digits, Optional)') ]), inOui ])
+							]),
+							E('div', { 'class': 'abr-sys-acts' }, [
+								E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetGponId(inSer.value, inPloam.value, inHw.value, inOui.value, inLoid.value, inLoidPw.value, !!chkClrPloam?.checked, !!chkClrLoidPw?.checked).then((r) => {
+									if (!r?.ok) return this.toast(r?.error || _('Save failed.'), false);
+									inPloam.value = ''; inLoidPw.value = '';
+									this.toast(_('GPON identity saved. Reloading OMCI…'), true);
+									this.refreshAll();
+								}) }, [ ic('check'), _('Save GPON Identity') ]),
+								E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => {
+									if (!window.confirm(_('Clear all GPON identity overrides and revert to factory RI identity?'))) return;
+									callSetGponId('', '', '', '', '', '', true, true).then((r) => {
+										if (!r?.ok) return this.toast(r?.error || _('Reset failed.'), false);
+										this.toast(_('Reverted to factory GPON identity.'), true);
+										this.refreshAll();
+									});
+								} }, [ ic('rotate-ccw'), _('Reset to Factory') ])
+							])
+						]) : E('p', { 'class': 'abc-note' }, [ _('GPON identity override config is not installed on this firmware.') ])
+					]);
+				})(),
 				E('div', { 'class': 'abc-card' }, [
 					E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('chart-column'), E('strong', {}, [ _('Interface Traffic Statistics') ]) ]) ]),
 					E('div', { 'class': 'abc-table-wrap' }, [
@@ -806,7 +1034,9 @@ return baseclass.extend({
 		if (sub == 'account') {
 			const sys = this.d.system || {};
 			const sv = this.d.services || {};
-			const tr = this.d.tr069 || {};
+			const ww = this.d.wan_web || { ipv4: false, ipv6: false };
+			const wwOpen = !!(ww.ipv4 || ww.ipv6);
+			const hasPw = this.d.root_has_password !== false;
 			const inHost = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': sys.hostname || '' });
 			const selUser = E('select', { 'class': 'cbi-input-select' }, [
 				E('option', { 'value': 'root' }, [ _('root (Admin)') ]),
@@ -821,13 +1051,8 @@ return baseclass.extend({
 			});
 			const chkSsh = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': sv.ssh_enabled !== false ? '' : null });
 			const inPort = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '1', 'max': '65535', 'value': sv.ssh_port || '22' });
-			const selMode = E('select', { 'class': 'cbi-input-select' }, [
-				E('option', { 'value': 'provision', 'selected': tr.mode == 'provision' ? '' : null }, [ _('Active (Provision)') ]),
-				E('option', { 'value': 'monitor', 'selected': tr.mode == 'monitor' ? '' : null }, [ _('Monitor Only') ]),
-				E('option', { 'value': 'disabled', 'selected': tr.mode == 'disabled' ? '' : null }, [ _('Disabled') ])
-			]);
-			const inUrl = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': tr.url || '' });
-			const inIv = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '30', 'max': '86400', 'value': tr.periodic_interval || '3600' });
+			const chkWanV4 = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': ww.ipv4 ? '' : null, 'disabled': hasPw ? null : '' });
+			const chkWanV6 = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': ww.ipv6 ? '' : null, 'disabled': hasPw ? null : '' });
 			return dom.content(this.body, [
 				E('div', {}, [ bar ]),
 				E('div', { 'class': 'abc-grid2' }, [
@@ -843,6 +1068,7 @@ return baseclass.extend({
 								if (!r?.ok) return this.toast(r?.error || _('Update failed.'), false);
 								p1.value = ''; p2.value = ''; strBar.style.width = '0%'; strTxt.textContent = '';
 								this.toast(_('Password updated for %s.').format(r.user), true);
+								this.refreshAll();
 							});
 						} }, [ ic('key-round'), _('Update Password') ]) ])
 					]),
@@ -865,42 +1091,48 @@ return baseclass.extend({
 						}) }, [ ic('check'), _('Save SSH') ]) ])
 					])
 				]),
-					E('div', { 'class': 'abc-card' }, [
-						E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('shield'), E('strong', {}, [ _('TR-069 / ACS Management') ]) ]) ]),
-						E('div', { 'class': 'abc-row2' }, [
-							E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Mode') ]), selMode ]),
-							E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Inform Interval (sec)') ]), inIv ])
-						]),
-						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('ACS URL') ]), inUrl ]),
-						E('div', { 'class': 'abc-actions' }, [ E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetTr069(selMode.value, inUrl.value, '', '', tr.periodic_enable !== false, inIv.value, tr.verify_tls !== false).then((r) => {
-							if (!r?.ok) return this.toast(r?.error || _('Save failed.'), false);
-							this.toast(_('TR-069 settings saved.'), true); this.refreshAll();
-						}) }, [ ic('check'), _('Save TR-069') ]) ])
+				E('div', { 'class': 'abc-card' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ _('Remote Web Access (WAN HTTPS 443)') ]) ]),
+						E('span', { 'class': `abc-badge ${wwOpen ? 'fair' : 'strong'}` }, [ wwOpen ? _('Open on WAN') : _('Blocked (Recommended)') ])
 					]),
-					(() => {
-						const tm = this.d.time || {};
-						const selTz = E('select', { 'class': 'cbi-input-select' }, TIMEZONES.map(([ v, l ]) => E('option', { 'value': v, 'selected': (tm.zonename || 'UTC') == v ? '' : null }, [ l ])));
-						const chkNtp = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': tm.ntp_enabled !== false ? '' : null });
-						const inNtp = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '0.pool.ntp.org 1.pool.ntp.org in.pool.ntp.org', 'value': (tm.ntp_servers || []).join(' ') });
-						const remBlk = this.d.remote_web_blocked !== false;
-						return E('div', { 'class': 'abc-card' }, [
-							E('div', { 'class': 'abc-card-h' }, [
-								E('div', { 'class': 'abc-card-t' }, [ ic('clock'), E('strong', {}, [ _('Time Zone & NTP Sync') ]) ]),
-								E('span', { 'class': `abc-badge ${remBlk ? 'strong' : 'fair'}` }, [ remBlk ? _('WAN Web Login: Blocked') : _('WAN Web Login: Open') ])
-							]),
-							E('p', { 'class': 'abc-note', 'style': 'margin:0 0 10px' }, [ _('Current router clock: %s').format(tm.local_time || '-') ]),
-							E('div', { 'class': 'abc-row2' }, [
-								E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Time Zone') ]), selTz ]),
-								E('div', { 'class': 'abc-field abc-chk' }, [ togRow(chkNtp, _('Auto Time Sync (NTP)')) ])
-							]),
-							E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('NTP Servers') ]), inNtp ]),
-							E('div', { 'class': 'abc-actions' }, [ E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetTime(selTz.value, chkNtp.checked, inNtp.value).then((r) => {
-								if (!r?.ok) return this.toast(r?.error || _('Save failed.'), false);
-								this.toast(_('Time zone set to %s.').format(r.zonename), true);
-								window.setTimeout(() => this.refreshAll(), 800);
-							}) }, [ ic('check'), _('Save Time Zone') ]) ])
-						]);
-					})()
+					!hasPw ? E('p', { 'class': 'abc-info-p abr-warn-note' }, [ _('Set a root password above before enabling WAN web login.') ]) : '',
+					E('p', { 'class': 'abc-info-p' }, [ _('Opens HTTPS port 443 only — plain HTTP and SSH stay blocked from WAN. Needs a public IP (not CGNAT). For safer everyday remote access, use Tailscale.') ]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field abc-chk' }, [ togRow(chkWanV4, _('Allow WAN Web Login over IPv4')) ]),
+						E('div', { 'class': 'abc-field abc-chk' }, [ togRow(chkWanV6, _('Allow WAN Web Login over IPv6')) ])
+					]),
+					E('div', { 'class': 'abr-sys-acts' }, [
+						E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetWanWeb(chkWanV4.checked, chkWanV6.checked).then((r) => {
+							if (!r?.ok) return this.toast(r?.error || _('Save failed.'), false);
+							this.toast((r.ipv4 || r.ipv6) ? _('WAN web login enabled.') : _('WAN web login blocked.'), true);
+							this.refreshAll();
+						}) }, [ ic('check'), _('Save WAN Access') ]),
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => this.go('tailscale') }, [ ic('waypoints'), _('Open Tailscale') ])
+					])
+				]),
+				(() => {
+					const tm = this.d.time || {};
+					const selTz = E('select', { 'class': 'cbi-input-select' }, TIMEZONES.map(([ v, l ]) => E('option', { 'value': v, 'selected': (tm.zonename || 'UTC') == v ? '' : null }, [ l ])));
+					const chkNtp = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': tm.ntp_enabled !== false ? '' : null });
+					const inNtp = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '0.pool.ntp.org 1.pool.ntp.org in.pool.ntp.org', 'value': (tm.ntp_servers || []).join(' ') });
+					return E('div', { 'class': 'abc-card' }, [
+						E('div', { 'class': 'abc-card-h' }, [
+							E('div', { 'class': 'abc-card-t' }, [ ic('clock'), E('strong', {}, [ _('Time Zone & NTP Sync') ]) ])
+						]),
+						E('p', { 'class': 'abc-note', 'style': 'margin:0 0 10px' }, [ _('Current router clock: %s').format(tm.local_time || '-') ]),
+						E('div', { 'class': 'abc-row2' }, [
+							E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Time Zone') ]), selTz ]),
+							E('div', { 'class': 'abc-field abc-chk' }, [ togRow(chkNtp, _('Auto Time Sync (NTP)')) ])
+						]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('NTP Servers') ]), inNtp ]),
+						E('div', { 'class': 'abc-actions' }, [ E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetTime(selTz.value, chkNtp.checked, inNtp.value).then((r) => {
+							if (!r?.ok) return this.toast(r?.error || _('Save failed.'), false);
+							this.toast(_('Time zone set to %s.').format(r.zonename), true);
+							window.setTimeout(() => this.refreshAll(), 800);
+						}) }, [ ic('check'), _('Save Time Zone') ]) ])
+					]);
+				})()
 			]);
 		}
 
@@ -966,13 +1198,36 @@ return baseclass.extend({
 		selFreq.addEventListener('change', syncDow); syncDow();
 		const inHr = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '0', 'max': '23', 'value': cr.hour || '4' });
 		const inMn = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '0', 'max': '59', 'value': cr.min || '0' });
+		const upd = this.upd;
+		const updStatus = !upd ? { txt: _('Unavailable'), cls: 'fair' }
+			: upd.checking ? { txt: _('Checking…'), cls: 'wifi' }
+			: upd.compare == 'upgrade' ? { txt: _('Update Available'), cls: 'wifi' }
+			: upd.error ? { txt: _('Check Failed'), cls: 'fair' }
+			: (upd.compare == 'current' || upd.compare == 'newer') ? { txt: _('Up to Date'), cls: 'strong' }
+			: { txt: _('Not Checked'), cls: 'fair' };
+		const chkBtn = E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'disabled': upd ? null : '', 'click': () => {
+			chkBtn.disabled = true;
+			dom.content(chkBtn, [ ic('refresh-cw'), _('Checking…') ]);
+			updMod.checkNow().then((s) => {
+				if (s) this.upd = s;
+				this.drawSimpleSystemModern();
+			}).catch((e) => {
+				chkBtn.disabled = false;
+				dom.content(chkBtn, [ ic('refresh-cw'), _('Check for Updates') ]);
+				this.toast(e?.message || _('Update check failed.'), false);
+			});
+		} }, [ ic('refresh-cw'), _('Check for Updates') ]);
+		const chkKeep = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': '' });
+		const sl = this.slot;
+		const isTrial = slotMod.isTrial(sl);
+		const onSlotChange = (s) => { if (s) this.slot = s; this.drawHeader(); this.drawSimpleSystemModern(); };
 
 		return dom.content(this.body, [
 			E('div', {}, [ bar ]),
 			E('div', { 'class': 'abc-grid2' }, [
 				E('div', { 'class': 'abc-card' }, [
 					E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('download'), E('strong', {}, [ _('Backup & Restore') ]) ]) ]),
-					E('p', { 'class': 'abc-info-p' }, [ _('Download a snapshot of your configuration, restore a saved .tar.gz backup, or open firmware upgrade.') ]),
+					E('p', { 'class': 'abc-info-p' }, [ _('Download a snapshot of your configuration or restore a saved .tar.gz backup.') ]),
 					E('div', { 'class': 'abr-sys-acts' }, [
 						E('form', { 'method': 'post', 'action': '/cgi-bin/cgi-backup', 'style': 'display:inline' }, [
 							E('input', { 'type': 'hidden', 'name': 'sessionid', 'value': sid }),
@@ -986,8 +1241,7 @@ return baseclass.extend({
 									this.toast(_('Restoring backup and rebooting…'), true);
 								});
 							}).catch(() => {});
-						} }, [ ic('upload'), _('Restore Backup') ]),
-						E('a', { 'class': 'abs-pill-btn', 'href': L.url('admin/settings/updates') }, [ ic('hard-drive-download'), _('Firmware') ])
+						} }, [ ic('upload'), _('Restore Backup') ])
 					])
 				]),
 				E('div', { 'class': 'abc-card' }, [
@@ -1021,6 +1275,92 @@ return baseclass.extend({
 					])
 				])
 			]),
+			E('div', { 'class': 'abc-grid2' }, [
+				E('div', { 'class': 'abc-card' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('cloud-download'), E('strong', {}, [ _('Online Firmware Update (OTA)') ]) ]),
+						E('span', { 'class': `abc-badge ${updStatus.cls}` }, [ updStatus.txt ])
+					]),
+					E('div', { 'class': 'abc-wifi-quick' }, [
+						kvRow(_('Repository'), upd?.repo || 'ONLINESOLUTIONS0/Nokia-OpenWrt'),
+						kvRow(_('Installed'), upd?.installed?.release || this.d.system?.revision || 'ABSNet OS'),
+						kvRow(_('Latest Release'), upd?.latest?.tag ? `${upd.latest.tag}${upd.latest.published ? ` · ${upd.latest.published.slice(0, 10)}` : ''}` : _('Not checked yet'))
+					]),
+					upd?.error ? E('p', { 'class': 'abc-note', 'style': 'margin:8px 0 0' }, [ upd.error ]) : '',
+					E('div', { 'class': 'abr-sys-acts' }, [
+						chkBtn,
+						upd?.latest ? E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => updMod.show(upd) }, [ ic('file-text'), _('Release Notes') ]) : '',
+						(upd && updMod.mayInstall(upd)) ? E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => updMod.start(upd) }, [ ic('download'), _('Update to %s').format(upd.latest.tag) ]) : ''
+					])
+				]),
+				E('div', { 'class': 'abc-card' }, [
+					E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('hard-drive-download'), E('strong', {}, [ _('Manual Firmware Upload (.bin)') ]) ]) ]),
+					E('p', { 'class': 'abc-info-p' }, [ _('Upload a sysupgrade .bin image for Nokia G-2425G. The image is verified with sysupgrade -T before writing; stock Nokia firmware in Slot A stays untouched.') ]),
+					E('div', { 'class': 'abc-field abc-chk' }, [ togRow(chkKeep, _('Keep current settings')) ]),
+					E('div', { 'class': 'abr-sys-acts' }, [
+						E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': (ev) => {
+							const keep = chkKeep.checked;
+							ui.uploadFile('/tmp/absnet-firmware.bin', ev.currentTarget).then(() => {
+								this.toast(_('Verifying uploaded firmware…'), true);
+								return callFlashFirmware('verify', keep);
+							}).then((r) => {
+								if (!r) return;
+								if (!r.ok) return this.toast(r.error || _('Invalid firmware image.'), false);
+								const flashBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-negative', 'click': () => {
+									flashBtn.disabled = true;
+									callFlashFirmware('flash', keep).then((f) => {
+										if (!f?.ok) {
+											flashBtn.disabled = false;
+											return this.toast(f?.error || _('Could not start firmware flash.'), false);
+										}
+										ui.showModal(_('Flashing Firmware…'), [
+											E('p', { 'class': 'spinning' }, [ _('Flashing firmware — do not power off router (~2–3 minutes). The page will reconnect automatically.') ])
+										]);
+										window.setTimeout(() => ui.awaitReconnect(window.location.host), 12000);
+									}).catch((e) => {
+										flashBtn.disabled = false;
+										this.toast(e?.message || _('Flash request failed.'), false);
+									});
+								} }, [ ic('hard-drive-download'), _('Flash Firmware Now') ]);
+								ui.showModal(_('Confirm Firmware Flash'), [
+									E('div', { 'class': 'abc-wifi-quick', 'style': 'margin-bottom:10px' }, [
+										kvRow(_('Image Size'), fmtBytes(r.size)),
+										kvRow(_('Verification'), _('Passed (sysupgrade -T)')),
+										kvRow(_('Settings'), keep ? _('Keep current settings') : _('Erase settings — reset to defaults')),
+										E('div', { 'class': 'abc-wq-row' }, [ E('span', {}, [ _('SHA-256') ]), E('code', { 'style': 'font-size:11px;word-break:break-all' }, [ r.sha256 || '-' ]) ])
+									]),
+									E('p', { 'class': 'abc-info-p abr-warn-note' }, [ _('Do not power off the router while flashing (~2–3 minutes). The page will reconnect automatically.') ]),
+									E('div', { 'class': 'abr-sys-acts' }, [
+										E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => {
+											callFlashFirmware('cancel', true).catch(() => {});
+											ui.hideModal();
+										} }, [ _('Cancel') ]),
+										flashBtn
+									])
+								]);
+							}).catch(() => {});
+						} }, [ ic('upload'), _('Upload & Flash .bin') ])
+					])
+				])
+			]),
+			sl?.available ? E('div', { 'class': 'abc-card' }, [
+				E('div', { 'class': 'abc-card-h' }, [
+					E('div', { 'class': 'abc-card-t' }, [ ic('hard-drive'), E('strong', {}, [ _('Boot Slot & Stock Fallback') ]) ]),
+					E('span', { 'class': `abc-badge ${isTrial ? 'fair' : 'strong'}` }, [ isTrial ? _('Trial Boot') : _('Permanent') ])
+				]),
+				E('div', { 'class': 'abc-wifi-quick' }, [
+					kvRow(_('Running'), sl.record?.active === 1 ? _('Slot B · ABSNet OS') : _('Slot A · Stock')),
+					kvRow(_('Default Firmware'), sl.default_slot == 'B' ? _('Slot B (ABSNet OS)') : _('Slot A (Stock)')),
+					kvRow(_('Stock Fallback'), sl.record?.image0_is_valid == 1 ? _('Slot A · Valid') : _('Not marked valid')),
+					kvRow(_('Failed Starts'), `${sl.record?.boot_fail_num ?? 0} / ${sl.max_fail || 9}`),
+					kvRow(_('Auto-Return Timer'), sl.deadman?.armed ? slotMod.countdown(sl) : _('Off'))
+				]),
+				E('div', { 'class': 'abr-sys-acts' }, [
+					isTrial ? E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => slotMod.keep(onSlotChange) }, [ ic('check'), _('Keep ABSNet OS') ]) : '',
+					sl.deadman?.armed ? E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => slotMod.more(onSlotChange) }, [ ic('clock'), _('More Time') ]) : '',
+					sl.record?.image0_is_valid == 1 ? E('button', { 'type': 'button', 'class': 'btn cbi-button-negative abr-danger-btn', 'click': () => slotMod.revert() }, [ ic('rotate-ccw'), _('Return to Stock (Slot A)') ]) : ''
+				])
+			]) : '',
 			E('div', { 'class': 'abc-card' }, [
 				E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('history'), E('strong', {}, [ _('Scheduled Auto-Reboot') ]) ]), togRow(chkAuto, _('Enabled')) ]),
 				E('div', { 'class': 'abc-row2' }, [
@@ -1041,7 +1381,7 @@ return baseclass.extend({
 					E('div', { 'class': 'abc-card-t' }, [ ic('layers'), E('strong', {}, [ _('Power-User Tools') ]) ]),
 					E('button', { 'type': 'button', 'class': 'abs-pill-btn primary', 'click': () => window.absnetSetUiMode && window.absnetSetUiMode('advanced') }, [ ic('layers'), _('Switch to Advanced Mode') ])
 				]),
-				E('p', { 'class': 'abc-info-p', 'style': 'margin:0' }, [ _('Switch to Advanced mode for live throughput charts, Topology, Channel AI, VLANs, VPN / WireGuard, Firewall Zones, DDNS, VoIP, and Multi-WAN policy routing.') ])
+				E('p', { 'class': 'abc-info-p', 'style': 'margin:0' }, [ _('Switch to Advanced mode for live throughput charts, Topology, Channel AI, VLANs, VPN / WireGuard, Firewall Zones, and Multi-WAN policy routing.') ])
 			])
 		]);
 	},
@@ -1054,6 +1394,41 @@ return baseclass.extend({
 		const wifi = (this.d.wifi || []).filter((w) => w.primary);
 		const wfList = wifi.length ? wifi : (this.d.wifi || []);
 		const clients = this.d.clients || [];
+		if (sub == 'ddns') {
+			const dd = this.d.apps?.ddns || {};
+			const chkEn = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': dd.enabled ? '' : null });
+			const selSvc = E('select', { 'class': 'cbi-input-select' }, DDNS_PROVIDERS.map(([ v, l ]) => E('option', { 'value': v, 'selected': dd.service_name == v ? '' : null }, [ l ])));
+			const inDom = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': 'home.duckdns.org', 'value': dd.domain || '' });
+			const inUser = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': dd.username || '' });
+			const inPass = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'new-password', 'placeholder': dd.password_set ? _('Keep existing') : _('Password / Token') });
+			const eyeBtn = E('button', { 'type': 'button', 'class': 'abc-eye', 'aria-label': _('Show password'), 'click': () => { inPass.type = inPass.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
+			return dom.content(this.body, [
+				E('div', {}, [ bar ]),
+				E('div', { 'class': 'abc-card', 'style': 'max-width:660px' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ _('Dynamic DNS (DDNS)') ]) ]),
+						E('div', { 'style': 'display:flex;gap:10px;align-items:center' }, [
+							E('span', { 'class': `abc-badge ${dd.enabled ? 'strong' : 'fair'}` }, [ dd.enabled ? _('Enabled') : _('Disabled') ]),
+							togRow(chkEn, _('Enabled'))
+						])
+					]),
+					E('p', { 'class': 'abc-info-p' }, [ _('Maps your changing public WAN IP to a fixed hostname for CCTV, Port Forwarding, or remote access.') ]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Service Provider') ]), selSvc ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Hostname / Domain') ]), inDom ])
+					]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Username') ]), inUser ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Password / Token') ]), E('div', { 'class': 'abc-pw' }, [ inPass, eyeBtn ]) ])
+					]),
+					E('div', { 'class': 'abc-actions' }, [ E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetDdns(chkEn.checked, selSvc.value, inDom.value, inUser.value, inPass.value).then((r) => {
+						if (!r?.ok) return this.toast(r?.error || _('Save failed.'), false);
+						inPass.value = ''; this.toast(r.enabled ? _('DDNS saved and enabled.') : _('DDNS disabled.'), true); this.refreshAll();
+					}) }, [ ic('check'), _('Save DDNS') ]) ])
+				])
+			]);
+		}
+
 		const ports = this.d.ports || [];
 		const online = !!ws.up;
 		const wifiCnt = clients.filter((c) => c.type == 'wifi').length;
@@ -1379,6 +1754,41 @@ return baseclass.extend({
 
 	drawSimpleLan() {
 		const l = this.d.lan || {};
+		if (sub == 'ddns') {
+			const dd = this.d.apps?.ddns || {};
+			const chkEn = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': dd.enabled ? '' : null });
+			const selSvc = E('select', { 'class': 'cbi-input-select' }, DDNS_PROVIDERS.map(([ v, l ]) => E('option', { 'value': v, 'selected': dd.service_name == v ? '' : null }, [ l ])));
+			const inDom = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': 'home.duckdns.org', 'value': dd.domain || '' });
+			const inUser = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': dd.username || '' });
+			const inPass = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'new-password', 'placeholder': dd.password_set ? _('Keep existing') : _('Password / Token') });
+			const eyeBtn = E('button', { 'type': 'button', 'class': 'abc-eye', 'aria-label': _('Show password'), 'click': () => { inPass.type = inPass.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
+			return dom.content(this.body, [
+				E('div', {}, [ bar ]),
+				E('div', { 'class': 'abc-card', 'style': 'max-width:660px' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ _('Dynamic DNS (DDNS)') ]) ]),
+						E('div', { 'style': 'display:flex;gap:10px;align-items:center' }, [
+							E('span', { 'class': `abc-badge ${dd.enabled ? 'strong' : 'fair'}` }, [ dd.enabled ? _('Enabled') : _('Disabled') ]),
+							togRow(chkEn, _('Enabled'))
+						])
+					]),
+					E('p', { 'class': 'abc-info-p' }, [ _('Maps your changing public WAN IP to a fixed hostname for CCTV, Port Forwarding, or remote access.') ]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Service Provider') ]), selSvc ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Hostname / Domain') ]), inDom ])
+					]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Username') ]), inUser ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Password / Token') ]), E('div', { 'class': 'abc-pw' }, [ inPass, eyeBtn ]) ])
+					]),
+					E('div', { 'class': 'abc-actions' }, [ E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetDdns(chkEn.checked, selSvc.value, inDom.value, inUser.value, inPass.value).then((r) => {
+						if (!r?.ok) return this.toast(r?.error || _('Save failed.'), false);
+						inPass.value = ''; this.toast(r.enabled ? _('DDNS saved and enabled.') : _('DDNS disabled.'), true); this.refreshAll();
+					}) }, [ ic('check'), _('Save DDNS') ]) ])
+				])
+			]);
+		}
+
 		const ports = this.d.ports || [];
 		const inIp = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': l.ipaddr || '192.168.1.254' });
 		const inMask = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': l.netmask || '255.255.255.0' });
@@ -1493,6 +1903,41 @@ return baseclass.extend({
 		const lan = this.d.lan || {};
 		const wifi = this.d.wifi || [];
 		const clients = this.d.clients || [];
+		if (sub == 'ddns') {
+			const dd = this.d.apps?.ddns || {};
+			const chkEn = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': dd.enabled ? '' : null });
+			const selSvc = E('select', { 'class': 'cbi-input-select' }, DDNS_PROVIDERS.map(([ v, l ]) => E('option', { 'value': v, 'selected': dd.service_name == v ? '' : null }, [ l ])));
+			const inDom = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': 'home.duckdns.org', 'value': dd.domain || '' });
+			const inUser = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': dd.username || '' });
+			const inPass = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'new-password', 'placeholder': dd.password_set ? _('Keep existing') : _('Password / Token') });
+			const eyeBtn = E('button', { 'type': 'button', 'class': 'abc-eye', 'aria-label': _('Show password'), 'click': () => { inPass.type = inPass.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
+			return dom.content(this.body, [
+				E('div', {}, [ bar ]),
+				E('div', { 'class': 'abc-card', 'style': 'max-width:660px' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ _('Dynamic DNS (DDNS)') ]) ]),
+						E('div', { 'style': 'display:flex;gap:10px;align-items:center' }, [
+							E('span', { 'class': `abc-badge ${dd.enabled ? 'strong' : 'fair'}` }, [ dd.enabled ? _('Enabled') : _('Disabled') ]),
+							togRow(chkEn, _('Enabled'))
+						])
+					]),
+					E('p', { 'class': 'abc-info-p' }, [ _('Maps your changing public WAN IP to a fixed hostname for CCTV, Port Forwarding, or remote access.') ]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Service Provider') ]), selSvc ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Hostname / Domain') ]), inDom ])
+					]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Username') ]), inUser ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Password / Token') ]), E('div', { 'class': 'abc-pw' }, [ inPass, eyeBtn ]) ])
+					]),
+					E('div', { 'class': 'abc-actions' }, [ E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetDdns(chkEn.checked, selSvc.value, inDom.value, inUser.value, inPass.value).then((r) => {
+						if (!r?.ok) return this.toast(r?.error || _('Save failed.'), false);
+						inPass.value = ''; this.toast(r.enabled ? _('DDNS saved and enabled.') : _('DDNS disabled.'), true); this.refreshAll();
+					}) }, [ ic('check'), _('Save DDNS') ]) ])
+				])
+			]);
+		}
+
 		const ports = this.d.ports || [];
 		const online = !!ws.up;
 		const wifiCnt = clients.filter((c) => c.type == 'wifi').length;
@@ -1598,6 +2043,41 @@ return baseclass.extend({
 		const opt = this.d.optical || {};
 		const lan = this.d.lan || {};
 		const wifi = this.d.wifi || [];
+		if (sub == 'ddns') {
+			const dd = this.d.apps?.ddns || {};
+			const chkEn = E('input', { 'type': 'checkbox', 'class': 'abc-tog-inp', 'checked': dd.enabled ? '' : null });
+			const selSvc = E('select', { 'class': 'cbi-input-select' }, DDNS_PROVIDERS.map(([ v, l ]) => E('option', { 'value': v, 'selected': dd.service_name == v ? '' : null }, [ l ])));
+			const inDom = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': 'home.duckdns.org', 'value': dd.domain || '' });
+			const inUser = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': dd.username || '' });
+			const inPass = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'new-password', 'placeholder': dd.password_set ? _('Keep existing') : _('Password / Token') });
+			const eyeBtn = E('button', { 'type': 'button', 'class': 'abc-eye', 'aria-label': _('Show password'), 'click': () => { inPass.type = inPass.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
+			return dom.content(this.body, [
+				E('div', {}, [ bar ]),
+				E('div', { 'class': 'abc-card', 'style': 'max-width:660px' }, [
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ _('Dynamic DNS (DDNS)') ]) ]),
+						E('div', { 'style': 'display:flex;gap:10px;align-items:center' }, [
+							E('span', { 'class': `abc-badge ${dd.enabled ? 'strong' : 'fair'}` }, [ dd.enabled ? _('Enabled') : _('Disabled') ]),
+							togRow(chkEn, _('Enabled'))
+						])
+					]),
+					E('p', { 'class': 'abc-info-p' }, [ _('Maps your changing public WAN IP to a fixed hostname for CCTV, Port Forwarding, or remote access.') ]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Service Provider') ]), selSvc ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Hostname / Domain') ]), inDom ])
+					]),
+					E('div', { 'class': 'abc-row2' }, [
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Username') ]), inUser ]),
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Password / Token') ]), E('div', { 'class': 'abc-pw' }, [ inPass, eyeBtn ]) ])
+					]),
+					E('div', { 'class': 'abc-actions' }, [ E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => callSetDdns(chkEn.checked, selSvc.value, inDom.value, inUser.value, inPass.value).then((r) => {
+						if (!r?.ok) return this.toast(r?.error || _('Save failed.'), false);
+						inPass.value = ''; this.toast(r.enabled ? _('DDNS saved and enabled.') : _('DDNS disabled.'), true); this.refreshAll();
+					}) }, [ ic('check'), _('Save DDNS') ]) ])
+				])
+			]);
+		}
+
 		const ports = this.d.ports || [];
 		const wanRows = this.d.wan_rows || [];
 		const stats = this.d.ifstats || [];
@@ -2437,19 +2917,27 @@ return baseclass.extend({
 			const inReg = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': 'ims.example.com', 'value': vc.registrar || '' });
 			const inPort = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '1', 'max': '65535', 'value': vc.registrar_port || '5060' });
 			const inUser = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'placeholder': '+91...', 'value': vc.user || '' });
-			const inPass = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'placeholder': vc.password_set ? _('Keep existing') : _('SIP Password') });
+			const inPass = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'new-password', 'placeholder': vc.password_set ? _('Keep existing') : _('SIP Password') });
+			const eyeBtn = E('button', { 'type': 'button', 'class': 'abc-eye', 'aria-label': _('Show password'), 'click': () => { inPass.type = inPass.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
 			const inDisp = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': vc.display_name || '' });
 			const selTr = E('select', { 'class': 'cbi-input-select' }, [ 'udp', 'tcp', 'tls' ].map((t) => E('option', { 'value': t, 'selected': (vc.transport || 'udp') == t ? '' : null }, [ t.toUpperCase() ])));
 			return dom.content(this.body, [
 				E('div', { 'class': 'abc-card', 'style': 'max-width:660px' }, [
-					E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('phone'), E('strong', {}, [ _('Voice / VoIP (FXS Line 1)') ]) ]), togRow(chkEn, _('Enabled')) ]),
+					E('div', { 'class': 'abc-card-h' }, [
+						E('div', { 'class': 'abc-card-t' }, [ ic('phone'), E('strong', {}, [ _('Voice / VoIP (FXS Line 1)') ]) ]),
+						E('div', { 'style': 'display:flex;gap:10px;align-items:center' }, [
+							E('span', { 'class': `abc-badge ${vc.enabled ? 'strong' : 'fair'}` }, [ vc.enabled ? _('Enabled') : _('Disabled') ]),
+							togRow(chkEn, _('Enabled'))
+						])
+					]),
+					E('p', { 'class': 'abc-info-p' }, [ _('Configure SIP credentials for the FXS Phone Port (Line 1).') ]),
 					E('div', { 'class': 'abc-row2' }, [
 						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('SIP Registrar / Proxy') ]), inReg ]),
 						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('SIP Port') ]), inPort ])
 					]),
 					E('div', { 'class': 'abc-row2' }, [
 						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('SIP Username / Number') ]), inUser ]),
-						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('SIP Password') ]), inPass ])
+						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('SIP Password') ]), E('div', { 'class': 'abc-pw' }, [ inPass, eyeBtn ]) ])
 					]),
 					E('div', { 'class': 'abc-row2' }, [
 						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Display Name') ]), inDisp ]),
