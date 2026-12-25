@@ -2141,7 +2141,7 @@ return baseclass.extend({
 		const trs = ports.map((p) => {
 			const upIface = uplinkByPort[p.name] || '';
 			const cur = portOwner(p.name);
-			const sel = upIface ? null : makeRoleSelect(cur);
+			const sel = (!upIface && bridges.length) ? makeRoleSelect(cur) : null;
 			if (sel) portRefs.push({ name: p.name, sel });
 			return E('tr', {}, [
 				E('td', {}, [
@@ -2155,13 +2155,14 @@ return baseclass.extend({
 						: E('span', { 'class': `abc-badge ${cur == 'lan' ? 'strong' : 'fair'}` }, [ cur == 'lan' ? _('Router Mode') : _('Bridge · %s').format(cur) ])
 				]),
 				E('td', {}, [
-					upIface ? E('small', { 'class': 'abc-card-sub' }, [ _('Assigned as WAN port') ]) : sel
+					upIface ? E('small', { 'class': 'abc-card-sub' }, [ _('Assigned as WAN port') ])
+						: (sel || E('small', { 'class': 'abc-card-sub' }, [ _('Router Mode (br-lan)') ]))
 				])
 			]);
 		}).concat(wifiList.map((w) => {
 			const cur = wifiOwner(w);
-			const sel = makeRoleSelect(cur);
-			wifiRefs.push({ sid: w.sid, sel });
+			const sel = bridges.length ? makeRoleSelect(cur) : null;
+			if (sel) wifiRefs.push({ sid: w.sid, sel });
 			return E('tr', {}, [
 				E('td', {}, [
 					E('strong', {}, [ `${w.band} · ${w.ssid || w.sid}` ]),
@@ -2171,12 +2172,12 @@ return baseclass.extend({
 				E('td', {}, [
 					E('span', { 'class': `abc-badge ${cur == 'lan' ? 'strong' : 'fair'}` }, [ cur == 'lan' ? _('Router Mode') : _('Bridge · %s').format(cur) ])
 				]),
-				E('td', {}, [ sel ])
+				E('td', {}, [ sel || E('small', { 'class': 'abc-card-sub' }, [ _('Router Mode (br-lan)') ]) ])
 			]);
 		}));
 
 		const msg = E('span', { 'class': 'abc-msg' });
-		const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'disabled': bridges.length ? null : '', 'click': () => {
+		const saveBtn = bridges.length ? E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => {
 			const movedUp = portRefs.filter((x) => {
 				const po = ports.find((k) => k.name == x.name);
 				return po && po.up && portOwner(x.name) == 'lan' && x.sel.value != 'lan';
@@ -2201,9 +2202,9 @@ return baseclass.extend({
 				this.toast(_('Port & Wi-Fi Router/Bridge roles applied.'), true);
 				window.setTimeout(() => this.refreshAll(), 1800);
 			}).catch((e) => { saveBtn.disabled = false; this.toast(e.message, false); });
-		} }, [ ic('check'), _('Save Port & Wi-Fi Roles') ]);
+		} }, [ ic('check'), _('Save Port & Wi-Fi Roles') ]) : '';
 
-		return E('div', { 'class': 'abc-card' }, [
+		return E('div', { 'class': 'abc-card', 'id': 'abc-port-matrix' }, [
 			E('div', { 'class': 'abc-card-h abc-dev-h' }, [
 				E('div', { 'class': 'abc-card-t' }, [
 					ic('sliders'),
@@ -2219,6 +2220,7 @@ return baseclass.extend({
 						if (this.simple) this.go('internet');
 						else if (this.tab == 'network' && this.sub == 'wan') this.drawNetWan();
 						else this.go('network', 'wan');
+						window.scrollTo({ top: 0, behavior: 'smooth' });
 					} }, [ ic('plus'), _('Create Bridge WAN') ]) : '',
 					E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => this.go(this.simple ? 'wifi' : 'network', 'wifi') }, [ ic('wifi'), _('Manage / Add Wi-Fi SSIDs') ])
 				])
@@ -2234,7 +2236,7 @@ return baseclass.extend({
 					E('tbody', {}, trs)
 				])
 			]),
-			E('div', { 'class': 'abc-actions' }, [ msg, saveBtn ])
+			saveBtn ? E('div', { 'class': 'abc-actions' }, [ msg, saveBtn ]) : ''
 		]);
 	},
 
@@ -2331,6 +2333,18 @@ return baseclass.extend({
 		const bridgeTitle = E('strong', { 'style': 'display:block;font-size:13px;margin-bottom:4px' }, [ _('LAN & Wi-Fi Ports for this Profile') ]);
 		const bridgeSub = E('small', { 'class': 'abc-card-sub', 'style': 'display:block;margin-bottom:8px' }, []);
 		const bridgeAccessTip = E('p', { 'class': 'abc-note', 'style': 'margin:8px 0 0' }, []);
+		const hasBridges = rows.some((r) => r.mode == 'none');
+		const routerActionsRow = E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' }, [
+			!hasBridges ? E('button', { 'type': 'button', 'class': 'abs-pill-btn primary nk-sm-btn', 'click': () => {
+				this.wanEdit = 'new';
+				this.wanNewMode = 'none';
+				this.drawNetWan();
+				window.scrollTo({ top: 0, behavior: 'smooth' });
+			} }, [ ic('plus'), _('Create Bridge WAN to Split Ports') ]) : E('button', { 'type': 'button', 'class': 'abs-pill-btn nk-sm-btn', 'click': () => {
+				const el = document.getElementById('abc-port-matrix');
+				if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+			} }, [ ic('sliders'), _('Move Ports Between Router & Bridge Below') ])
+		]);
 		const bridgeBox = E('div', { 'class': 'abc-bridge-box' }, [
 			bridgeTitle,
 			bridgeSub,
@@ -2339,7 +2353,8 @@ return baseclass.extend({
 				E('small', { 'class': 'abc-card-sub', 'style': 'margin-bottom:6px' }, [ _('Wi-Fi SSIDs') ]),
 				E('div', { 'class': 'abc-bport-grid' }, bwChks.map((x) => x.el))
 			]) : '',
-			bridgeAccessTip
+			bridgeAccessTip,
+			routerActionsRow
 		]);
 
 		let createAsNew = false;
@@ -2366,42 +2381,58 @@ return baseclass.extend({
 			staticBox.hidden = (m != 'static');
 			dnsBox.hidden = !(m == 'static' || m == 'dhcp');
 			bridgeBox.hidden = false;
+			routerActionsRow.hidden = (m == 'none');
 			if (m == 'none') {
 				bridgeTitle.textContent = _('LAN & Wi-Fi Ports to Run in This Bridge Profile');
 				bridgeSub.textContent = _('Checked ports/Wi-Fi are bridged transparently to this WAN VLAN/port. Leave your management port unchecked to keep 192.168.1.254 access.');
 				bridgeAccessTip.textContent = _('Important: A Bridge Mode port connects straight through to the ISP/OLT and does NOT serve 192.168.1.254. Access router UI from another Router-Mode LAN port or Wi-Fi.');
 			} else {
 				bridgeTitle.textContent = _('LAN & Wi-Fi Ports Running in Router Mode (NAT · 192.168.1.254)');
-				bridgeSub.textContent = _('Router-Mode ports share br-lan NAT routing; check any bridged port here to bring it back to Router Mode.');
-				bridgeAccessTip.textContent = _('To isolate specific ports/Wi-Fi directly to a Bridge WAN, select Bridge Mode above or use the Role Matrix below.');
+				bridgeSub.textContent = hasBridges
+					? _('Ports currently in Router Mode are active below; check any Bridged port to pull it back to Router Mode.')
+					: _('All LAN ports & Wi-Fi SSIDs currently run in Router Mode. Create a Bridge WAN to dedicate specific ports to Bridge Mode.');
+				bridgeAccessTip.textContent = '';
 			}
 			bpChks.forEach((x) => {
 				const sameUplink = (x.p == selPort.value);
 				const otherBr = (x.brOwn && x.brOwn != cur.iface) ? x.brOwn : '';
 				if (sameUplink) {
+					x.chk.hidden = false;
 					x.chk.disabled = true;
 					x.chk.checked = false;
 					x.tagEl.textContent = _(' (WAN Uplink)');
 				} else if (m == 'none') {
+					x.chk.hidden = false;
 					x.chk.disabled = false;
 					x.tagEl.textContent = otherBr ? _(' [in %s]').format(otherBr) : '';
+				} else if (x.brOwn) {
+					x.chk.hidden = false;
+					x.chk.checked = false;
+					x.chk.disabled = false;
+					x.tagEl.textContent = _(' [Bridged: %s — check to restore Router Mode]').format(x.brOwn);
 				} else {
-					const onLan = !x.brOwn;
-					x.chk.checked = onLan;
-					x.chk.disabled = onLan;
-					x.tagEl.textContent = x.brOwn ? _(' [Bridged: %s — check to restore Router Mode]').format(x.brOwn) : _(' [Router Mode]');
+					x.chk.hidden = true;
+					x.chk.checked = true;
+					x.chk.disabled = true;
+					x.tagEl.textContent = _(' [Router Mode]');
 				}
 			});
 			bwChks.forEach((x) => {
 				const otherBr = (x.brOwn && x.brOwn != cur.iface) ? x.brOwn : '';
 				if (m == 'none') {
+					x.chk.hidden = false;
 					x.chk.disabled = false;
 					x.tagEl.textContent = otherBr ? _(' [in %s]').format(otherBr) : '';
+				} else if (x.brOwn) {
+					x.chk.hidden = false;
+					x.chk.checked = false;
+					x.chk.disabled = false;
+					x.tagEl.textContent = _(' [Bridged: %s — check to restore Router Mode]').format(x.brOwn);
 				} else {
-					const onLan = !x.brOwn;
-					x.chk.checked = onLan;
-					x.chk.disabled = onLan;
-					x.tagEl.textContent = x.brOwn ? _(' [Bridged: %s — check to restore Router Mode]').format(x.brOwn) : _(' [Router Mode]');
+					x.chk.hidden = true;
+					x.chk.checked = true;
+					x.chk.disabled = true;
+					x.tagEl.textContent = _(' [Router Mode]');
 				}
 			});
 			warnBox.hidden = !(editingExisting && !createAsNew && cur.mode != 'none' && m == 'none');
@@ -2488,7 +2519,12 @@ return baseclass.extend({
 							E('td', {}, [ E('span', { 'class': `abc-badge ${r.mode == 'none' ? 'fair' : (r.up ? 'strong' : 'blocked')}` }, [ r.mode == 'none' ? _('BRIDGE') : (r.up ? _('UP') : _('DOWN')) ]), r.reason ? E('small', { 'class': 'abc-card-sub' }, [ r.reason ]) : '' ]),
 							E('td', {}, [ r.ip || '-' ]),
 							E('td', { 'class': 'abc-tr-act' }, [
-								E('button', { 'type': 'button', 'class': 'abs-pill-btn nk-sm-btn', 'click': () => { this.wanEdit = r.iface; this.wanNewMode = ''; this.drawNetWan(); } }, [ ic('pencil'), (cur.iface == r.iface && !isNew) ? _('Editing') : _('Edit') ]),
+								E('button', { 'type': 'button', 'class': `abs-pill-btn nk-sm-btn${(cur.iface == r.iface && !isNew) ? ' primary' : ''}`, 'click': () => {
+									this.wanEdit = r.iface;
+									this.wanNewMode = '';
+									this.drawNetWan();
+									window.scrollTo({ top: 0, behavior: 'smooth' });
+								} }, [ ic('pencil'), (cur.iface == r.iface && !isNew) ? _('Editing Above') : _('Edit') ]),
 								' ',
 								E('button', { 'type': 'button', 'class': 'btn cbi-button-negative abc-act-btn', 'click': () => {
 									if (!window.confirm(_('Delete WAN profile %s (%s)?').format(r.label, r.iface))) return;
