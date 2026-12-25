@@ -77,16 +77,20 @@ commit system
 UCI
 fi
 
-# Radios stay configured but disabled: no SSID is broadcast until setup.
+# Radios and primary SSIDs start enabled by default (on fresh install and after factory reset).
 # Default SSID always starts with the locked ABSNet- prefix + last 4 hex of LAN MAC.
 [ -f /etc/board.json ] && /sbin/wifi config >/dev/null 2>&1
 mac_suf=$(cat /sys/class/net/br-lan/address /sys/class/net/eth0/address 2>/dev/null | head -n1 | tr -d ':' | tr 'a-f' 'A-F' | tail -c 5)
 [ -n "$mac_suf" ] || mac_suf="WiFi"
+for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+	uci -q set wireless."$s".disabled='0'
+	[ -n "$(uci -q get "wireless.$s.country")" ] || uci -q set wireless."$s".country='IN'
+done
 for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
 	uci -q set wireless."$s".ssid="ABSNet-$mac_suf"
-done
-for s in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-\(device\|iface\)$/\1/p"); do
-	uci -q set wireless."$s".disabled='1'
+	uci -q set wireless."$s".encryption='psk2'
+	uci -q set wireless."$s".key='12345678'
+	uci -q set wireless."$s".disabled='0'
 done
 uci -q commit wireless
 

@@ -32,6 +32,13 @@ const ALLOWED_TZ = {
 const CRON_FILE = '/etc/crontabs/root';
 const CRON_TAG = '# ABSNET-AUTO-REBOOT';
 
+function dropbear_sid(u) {
+	if (u.get('dropbear', 'main')) return 'main';
+	let sid = null;
+	u.foreach('dropbear', 'dropbear', (s) => { if (!sid) sid = s['.name']; });
+	return sid;
+}
+
 function root_has_password() {
 	const raw = readfile('/etc/shadow') ?? '';
 	for (let line in split(raw, '\n')) {
@@ -851,7 +858,8 @@ const methods = {
 				: (primary_wan ? (primary_wan.reason || 'Disconnected') : 'No WAN configured');
 
 			const lan_cfg = get_lan_cfg(un, ud);
-			const db = udb.get_all('dropbear', 'main') ?? {};
+			const db_sid = dropbear_sid(udb);
+			const db = (db_sid ? udb.get_all('dropbear', db_sid) : null) ?? {};
 			const cw_main = ucw.get_all('g2425g-cwmp', 'main') ?? {};
 			const cw_acs = ucw.get_all('g2425g-cwmp', 'acs') ?? {};
 			const cw_cr = ucw.get_all('g2425g-cwmp', 'connreq') ?? {};
@@ -1840,10 +1848,11 @@ const methods = {
 			const p = valid_port(a.ssh_port ?? '22');
 			if (!p) return { ok: false, error: 'SSH port must be between 1 and 65535.' };
 			const u = cursor(); u.load('dropbear');
-			u.set('dropbear', 'main', 'enable', a.ssh_enabled === false ? '0' : '1');
-			u.set('dropbear', 'main', 'Port', `${p}`);
+			const sid = dropbear_sid(u) ?? u.add('dropbear', 'dropbear');
+			u.set('dropbear', sid, 'enable', a.ssh_enabled === false ? '0' : '1');
+			u.set('dropbear', sid, 'Port', `${p}`);
 			u.commit('dropbear');
-			const ph = popen('/etc/init.d/dropbear restart >/dev/null 2>&1 &', 'r');
+			const ph = popen('(/etc/init.d/dropbear enabled || /etc/init.d/dropbear enable; /etc/init.d/dropbear restart) >/dev/null 2>&1 &', 'r');
 			if (ph) ph.close();
 			return { ok: true, ssh_enabled: a.ssh_enabled !== false, ssh_port: `${p}` };
 		}

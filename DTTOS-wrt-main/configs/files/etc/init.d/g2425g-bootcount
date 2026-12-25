@@ -45,6 +45,24 @@ start_service() {
 		bf=/usr/sbin/g2425g-bootflag
 		[ -r /lib/g2425g/bootflag.sh ] && . /lib/g2425g/bootflag.sh
 		rm -f /tmp/g2425g-bootcount-gave-up
+		# Once Slot B is already committed (Keep ABSNet OS pressed) and no
+		# sysupgrade commit is pending, clear boot_fail_num immediately at S99
+		# so brief power-cuts or early restarts after boot never tick toward 9.
+		committed=0
+		if [ ! -e /etc/g2425g-commit-pending ] &&
+		   g2425g_bf_load 2>/dev/null &&
+		   [ "$(g2425g_bf_get commit)" = 1 ] &&
+		   [ "$(g2425g_bf_get next_active)" = 1 ] &&
+		   [ "$(g2425g_bf_get active)" = 1 ]; then
+			committed=1
+			if [ "$(g2425g_bf_get boot_fail_num)" != 0 ]; then
+				if $bf clear-fail-count --write >/tmp/bootcount.log 2>&1; then
+					logger -t bootcount "committed slot B cleared boot_fail_num at S99: $(tail -n 1 /tmp/bootcount.log)"
+				else
+					logger -t bootcount "clearing boot_fail_num at S99 FAILED, see /tmp/bootcount.log"
+				fi
+			fi
+		fi
 		sleep '"$SETTLE"'
 		n=0
 		while [ $n -lt 30 ]; do
@@ -83,6 +101,12 @@ start_service() {
 			n=$((n + 1))
 			sleep 10
 		done
+		if [ "$committed" = 1 ] &&
+		   g2425g_bf_load 2>/dev/null &&
+		   [ "$(g2425g_bf_get boot_fail_num)" != 0 ]; then
+			$bf clear-fail-count --write >/tmp/bootcount.log 2>&1 &&
+				logger -t bootcount "committed slot B forced clear after settle: $(tail -n 1 /tmp/bootcount.log)"
+		fi
 		touch /tmp/g2425g-bootcount-gave-up
 		logger -t bootcount "not healthy $(('"$SETTLE"' + 300)) s after start: boot_fail_num left set"
 	'

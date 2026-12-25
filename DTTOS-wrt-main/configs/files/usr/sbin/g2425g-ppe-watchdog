@@ -70,13 +70,18 @@ gateways() {
 	{
 		ip -4 route show default dev br-lan 2>/dev/null
 		ip -4 route show default 2>/dev/null
-	} | awk '$1=="default" && $2=="via" {print $3}'
+	} | awk '$1=="default" && $2=="via" && !/linkdown/ {print $3}'
 }
 
 targets() {
-	gateways
-	sed -n 's/^nameserver \([0-9.]*\)$/\1/p' \
-		"${PPE_RESOLV:-/tmp/resolv.conf.d/resolv.conf.auto}" 2>/dev/null
+	local gws
+
+	gws=$(gateways)
+	[ -n "$gws" ] && printf '%s\n' "$gws"
+	if [ -n "$gws" ] || ! ip -4 route show default 2>/dev/null | grep -q 'linkdown'; then
+		sed -n 's/^nameserver \([0-9.]*\)$/\1/p' \
+			"${PPE_RESOLV:-/tmp/resolv.conf.d/resolv.conf.auto}" 2>/dev/null
+	fi
 }
 
 tcp_ok() {
