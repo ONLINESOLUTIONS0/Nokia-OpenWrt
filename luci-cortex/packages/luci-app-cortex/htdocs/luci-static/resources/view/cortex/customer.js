@@ -7,7 +7,7 @@
 
 /*
  * ABSNet Customer Portal (restricted "admin" account).
- * Modern, mobile-first consumer router portal: Overview, Internet (PON/pon0 only),
+ * Modern, mobile-first consumer router portal: Overview, Internet (PON & LAN1 Multi-WAN),
  * Wi-Fi (ABSNet- locked), Port Forwarding (with presets, DNAT only), Connected Devices
  * (Block/Unblock, Blacklist/Whitelist), and own Password.
  * Enforced server-side by /usr/share/rpcd/ucode/absnet-customer.uc.
@@ -31,6 +31,7 @@ const callAllowAll = rpc.declare({ object: 'absnet.customer', method: 'allow_all
 const callInternet = rpc.declare({ object: 'absnet.customer', method: 'get_internet', expect: { '': {} } });
 const callSetInternet = rpc.declare({ object: 'absnet.customer', method: 'set_internet', params: [ 'iface', 'port', 'service_type', 'vlan', 'pbit', 'mtu', 'nat', 'ip_mode', 'mode', 'username', 'password', 'service', 'ipaddr', 'netmask', 'gateway', 'dns1', 'dns2', 'bridge_ports', 'bridge_wifi', 'root_password' ], expect: { '': {} } });
 const callDelInternet = rpc.declare({ object: 'absnet.customer', method: 'del_internet', params: [ 'iface' ], expect: { '': {} } });
+const callSetMultiwan = rpc.declare({ object: 'absnet.customer', method: 'set_multiwan', params: [ 'mode', 'primary' ], expect: { '': {} } });
 const callLan = rpc.declare({ object: 'absnet.customer', method: 'get_lan', expect: { '': {} } });
 const callSetLan = rpc.declare({ object: 'absnet.customer', method: 'set_lan', params: [ 'ipaddr', 'netmask', 'dhcp_enabled', 'start', 'limit', 'leasetime', 'dns1', 'dns2' ], expect: { '': {} } });
 const callSetPw = rpc.declare({ object: 'absnet.customer', method: 'set_password', params: [ 'password' ], expect: { '': {} } });
@@ -273,18 +274,28 @@ return view.extend({
 	},
 
 	wanRowsCard(rows, editable) {
+		const list = rows || [];
+		const routerRows = list.filter((r) => r.mode != 'none');
 		return E('div', { 'class': 'abc-card' }, [
-			E('div', { 'class': 'abc-card-h' }, [
-				E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ _('Configured WAN Connections (%d)').format((rows || []).length) ]) ]),
-				editable ? E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => {
-					this.editWan = { iface: '', service_type: 'TR069', mode: 'dhcp', vlan: '', pbit: '', mtu: '', nat: false, ip_mode: 'ipv4', username: '', password: '', service: '', ipaddr: '', netmask: '255.255.255.0', gateway: '', dns1: '', dns2: '' };
-					this.drawInternet();
-				} }, [ ic('plus'), _('New WAN Profile') ]) : ''
+			E('div', { 'class': 'abc-card-h abc-dev-h' }, [
+				E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ _('Configured WAN Connections (%d)').format(list.length) ]) ]),
+				editable ? E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap' }, [
+					E('button', { 'type': 'button', 'class': 'abs-pill-btn primary', 'click': () => {
+						this.editWan = { iface: '', port: 'pon0', service_type: 'INTERNET', mode: 'none', vlan: '', pbit: '', mtu: '', nat: false, ip_mode: 'ipv4', username: '', password: '', service: '', ipaddr: '', netmask: '255.255.255.0', gateway: '', dns1: '', dns2: '', bridge_ports: [], bridge_wifi: [] };
+						this.drawInternet();
+						window.scrollTo({ top: 0, behavior: 'smooth' });
+					} }, [ ic('plus'), _('New Bridge WAN') ]),
+					E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => {
+						this.editWan = { iface: '', port: 'pon0', service_type: 'INTERNET', mode: 'dhcp', vlan: '', pbit: '', mtu: '', nat: true, ip_mode: 'ipv4', username: '', password: '', service: '', ipaddr: '', netmask: '255.255.255.0', gateway: '', dns1: '', dns2: '', bridge_ports: [], bridge_wifi: [] };
+						this.drawInternet();
+						window.scrollTo({ top: 0, behavior: 'smooth' });
+					} }, [ ic('plus'), _('New WAN Profile') ])
+				]) : ''
 			]),
-			(rows && rows.length) ? E('div', { 'class': 'abc-table-wrap' }, [
+			list.length ? E('div', { 'class': 'abc-table-wrap' }, [
 				E('table', { 'class': 'abc-table' }, [
 					E('thead', {}, [ E('tr', {}, [
-						E('th', {}, [ _('Profile') ]),
+						E('th', {}, [ _('Profile / Port') ]),
 						E('th', {}, [ _('Service') ]),
 						E('th', {}, [ _('Type') ]),
 						E('th', {}, [ _('VLAN') ]),
@@ -293,26 +304,40 @@ return view.extend({
 						E('th', {}, [ _('Status') ]),
 						editable ? E('th', {}, [ '' ]) : ''
 					]) ]),
-					E('tbody', {}, rows.map((r) => E('tr', {}, [
-						E('td', {}, [ E('strong', {}, [ r.label || r.device ]) ]),
+					E('tbody', {}, list.map((r) => E('tr', {}, [
+						E('td', {}, [
+							E('strong', {}, [ r.label || r.device ]),
+							E('small', { 'class': 'abc-card-sub' }, [ r.iface + (r.mode != 'none' && r.priority < 99 ? ` · Prio #${r.priority}` : '') ])
+						]),
 						E('td', {}, [ E('span', { 'class': 'abc-badge wifi' }, [ r.service_type || 'INTERNET' ]) ]),
-						E('td', {}, [ String(r.mode || '').toUpperCase() ]),
+						E('td', {}, [ r.mode == 'none' ? _('Bridge Mode') : String(r.mode || '').toUpperCase() ]),
 						E('td', {}, [ r.vlan ? (r.pbit !== '' ? `${r.vlan} (p${r.pbit})` : r.vlan) : _('Untagged') ]),
 						E('td', {}, [ r.ip || '-' ]),
 						E('td', {}, [ r.gateway || '-' ]),
 						E('td', {}, [
-							E('span', { 'class': `abc-badge ${r.up ? 'strong' : 'blocked'}` }, [ r.up ? _('UP') : _('DOWN') ]),
+							E('span', { 'class': `abc-badge ${r.mode == 'none' ? 'fair' : (r.up ? 'strong' : 'blocked')}` }, [ r.mode == 'none' ? _('BRIDGE') : (r.up ? _('UP') : _('DOWN')) ]),
 							!r.up && r.reason ? E('small', { 'style': 'display:block;font-size:11px;color:var(--u-t3);margin-top:3px' }, [ r.reason ]) : ''
 						]),
 						editable ? E('td', { 'class': 'abc-tr-act', 'style': 'white-space:nowrap' }, [
-							E('button', { 'type': 'button', 'class': 'btn abc-act-btn', 'style': 'margin-right:6px', 'click': () => { this.editWan = Object.assign({}, r); this.drawInternet(); } }, [ _('Edit') ]),
+							(r.mode != 'none' && routerRows.length > 1) ? E('button', { 'type': 'button', 'class': `abs-pill-btn nk-sm-btn${r.priority == 1 ? ' primary' : ''}`, 'style': 'margin-right:6px', 'click': () => {
+								callSetMultiwan('', r.iface).then((res) => {
+									if (!res?.ok) return this.toast(res?.error || _('Failed to set primary WAN.'), false);
+									this.toast(_('%s set as Primary WAN.').format(r.iface), true);
+									window.setTimeout(() => this.refreshAll(), 1500);
+								});
+							} }, [ r.priority == 1 ? _('Primary') : _('Make Primary') ]) : '',
+							E('button', { 'type': 'button', 'class': 'btn abc-act-btn', 'style': 'margin-right:6px', 'click': () => {
+								this.editWan = Object.assign({}, r);
+								this.drawInternet();
+								window.scrollTo({ top: 0, behavior: 'smooth' });
+							} }, [ _('Edit') ]),
 							E('button', { 'type': 'button', 'class': 'btn cbi-button-negative abc-act-btn', 'click': () => {
 								if (!window.confirm(_('Delete WAN profile %s?').format(r.label || r.iface))) return;
 								callDelInternet(r.iface).then((res) => {
 									if (!res?.ok) return this.toast(res?.error || _('Could not delete profile.'), false);
 									this.toast(_('WAN profile deleted.'), true);
 									this.editWan = null;
-									this.refreshAll();
+									window.setTimeout(() => this.refreshAll(), 1500);
 								});
 							} }, [ ic('trash-2') ])
 						]) : ''
@@ -320,8 +345,8 @@ return view.extend({
 				])
 			]) : E('div', { 'class': 'abc-empty' }, [
 				ic('globe'),
-				E('strong', {}, [ _('No PON WAN profiles saved yet') ]),
-				E('small', {}, [ _('Create an INTERNET, TR069, VOICE, or combined profile above and it will appear here with live UP / DOWN status.') ])
+				E('strong', {}, [ _('No WAN profiles saved yet') ]),
+				E('small', {}, [ _('Create an INTERNET, TR069, VOICE, or combined profile on PON or LAN 1 above and it will appear here with live UP / DOWN status.') ])
 			])
 		]);
 	},
@@ -453,14 +478,20 @@ return view.extend({
 
 	drawInternet() {
 		const rows = (this.fstat && this.fstat.wan_rows) || (this.inet && this.inet.profiles) || [];
-		const n = this.editWan || this.inet || {};
-		const isNew = this.editWan && !this.editWan.iface;
-		const curIface = this.editWan ? (this.editWan.iface || '') : (n.iface || 'wan');
+		const n = this.editWan || rows.find((r) => r.priority == 1) || rows.find((r) => r.iface == 'wan') || rows[0] || this.inet || {};
+		const isNew = !!(this.editWan && !this.editWan.iface);
+		const curIface = isNew ? '' : (n.iface || '');
+		const editingExisting = !isNew && !!curIface && rows.some((r) => r.iface == curIface);
 		const ponOnline = !!(this.inet && this.inet.pon_up);
+		const lan1Online = !!(this.inet && this.inet.lan1_up);
+		const curPort = n.port || ((n.iface == 'wan2' || (n.iface && n.iface.indexOf('wan2_') == 0)) ? 'lan1' : 'pon0');
 
 		const selSvc = E('select', { 'class': 'cbi-input-select' }, WAN_SERVICES.map(([ val, lbl ]) =>
 			E('option', { 'value': val, 'selected': (n.service_type || 'INTERNET') == val ? '' : null }, [ lbl ])));
-		const wanPort = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': _('PON (pon0) — Optical Fibre'), 'disabled': '' });
+		const selPort = E('select', { 'class': 'cbi-input-select' }, [
+			E('option', { 'value': 'pon0', 'selected': curPort == 'pon0' ? '' : null }, [ _('PON Fibre (pon0)') ]),
+			E('option', { 'value': 'lan1', 'selected': curPort == 'lan1' ? '' : null }, [ _('LAN 1 Ethernet (lan1)') ])
+		]);
 		const inVlan = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '1', 'max': '4094', 'placeholder': _('Optional (e.g. 4002)'), 'value': n.vlan || '' });
 		const selPbit = E('select', { 'class': 'cbi-input-select' }, [
 			E('option', { 'value': '', 'selected': !n.pbit && n.pbit !== '0' ? '' : null }, [ _('Default') ]),
@@ -513,18 +544,22 @@ return view.extend({
 		const dhcpBox = E('p', { 'class': 'abc-note' }, [ _('IP address, gateway, and DNS are obtained automatically from your ISP.') ]);
 		const selBPorts = n.bridge_ports || [];
 		const selBWifi = n.bridge_wifi || [];
-		const lan1Locked = !!(this.inet && this.inet.lan1_reserved);
+		const livePorts = (this.fstat && this.fstat.ports) || [];
+		const portRowMap = {};
+		for (let pr in rows) {
+			if (rows[pr].iface != curIface && rows[pr].port && rows[pr].port.indexOf('lan') == 0)
+				portRowMap[rows[pr].port] = rows[pr].iface;
+		}
 		const bpInputs = [ 'lan1', 'lan2', 'lan3', 'lan4' ].map((p) => {
-			const disabled = (p == 'lan1' && lan1Locked);
 			const chk = E('input', {
 				'type': 'checkbox',
 				'value': p,
-				'checked': (!disabled && selBPorts.indexOf(p) >= 0) ? '' : null,
-				'disabled': disabled ? '' : null
+				'checked': selBPorts.indexOf(p) >= 0 ? '' : null
 			});
-			return { p, chk, el: E('label', { 'class': `abc-bport${disabled ? ' is-locked' : ''}` }, [
-				chk, E('span', {}, [ disabled ? `LAN 1 (${_('Locked')})` : `LAN ${p.slice(3)}` ])
-			]) };
+			const lblSpan = E('span', {}, [ `LAN ${p.slice(3)}` ]);
+			const wrap = E('label', { 'class': 'abc-bport' }, [ chk, lblSpan ]);
+			const lp = livePorts.find((x) => x.name == p);
+			return { p, chk, lblSpan, wrap, up: !!(lp && lp.up), otherWan: portRowMap[p] || '' };
 		});
 		const wifiOpts = (this.inet && this.inet.wifi_opts) || [];
 		const bwInputs = wifiOpts.map((w) => {
@@ -538,33 +573,81 @@ return view.extend({
 		const bridgeBox = E('div', { 'class': 'abc-wan-sec abc-bridge-box' }, [
 			E('div', { 'class': 'abc-field' }, [
 				E('label', {}, [ _('Select LAN Ports to Bridge') ]),
-				E('div', { 'class': 'abc-bport-grid' }, bpInputs.map((x) => x.el))
+				E('div', { 'class': 'abc-bport-grid' }, bpInputs.map((x) => x.wrap))
 			]),
 			bwInputs.length ? E('div', { 'class': 'abc-field' }, [
 				E('label', {}, [ _('Select Wi-Fi Networks to Bridge (Optional)') ]),
 				E('div', { 'class': 'abc-bport-grid' }, bwInputs.map((x) => x.el))
 			]) : '',
-			E('p', { 'class': 'abc-note abr-warn-note' }, [ _('Selected ports are bridged straight to PON without NAT. Technician (root) password is required to save Bridge Mode.') ])
+			E('p', { 'class': 'abc-note abr-warn-note' }, [ _('Selected ports are bridged straight to WAN without NAT. Technician (root) password is required to save Bridge Mode.') ])
 		]);
 
+		let createAsNew = false;
+		const warnTitle = E('strong', {}, [ '' ]);
+		const warnDesc = E('p', { 'class': 'abc-note', 'style': 'margin:4px 0 8px' }, [ '' ]);
+		const warnNewLbl = E('span', {}, [ '' ]);
+		const warnNewBtn = E('button', { 'type': 'button', 'class': 'abs-pill-btn primary nk-sm-btn', 'click': () => {
+			createAsNew = true;
+			syncMode();
+		} }, [ ic('plus'), warnNewLbl ]);
+		const warnBox = E('div', { 'class': 'abc-bridge-box', 'style': 'margin-bottom:12px;border-color:rgba(245,158,11,0.45)', 'hidden': '' }, [
+			warnTitle, warnDesc, warnNewBtn
+		]);
+		const lan1Hint = E('p', { 'class': 'abc-note', 'style': 'margin:0 0 12px;color:var(--abc-warn,#b45309)', 'hidden': '' }, [
+			_('LAN 1 Ethernet WAN: plug upstream ISP/modem cable into LAN 1 (isolated from Router LAN) and use a different subnet from Router LAN (%s).').format(this.inet?.lan_ip || this.lan?.ipaddr || '192.168.1.254')
+		]);
+
+		let prevSelMode = n.mode || 'dhcp';
 		const syncMode = () => {
 			const m = selMode.value;
+			if (prevSelMode == 'none' && m != 'none')
+				chkNat.checked = true;
+			prevSelMode = m;
 			pppBox.hidden = (m != 'pppoe');
 			staticBox.hidden = (m != 'static');
 			dhcpBox.hidden = (m != 'dhcp');
+			lan1Hint.hidden = (selPort.value != 'lan1' || m == 'none');
 			bridgeBox.hidden = (m != 'none');
+			for (let x of bpInputs) {
+				const sameUplink = (x.p == selPort.value);
+				const usedOther = !!x.otherWan;
+				const dis = sameUplink || usedOther;
+				x.chk.disabled = dis;
+				if (dis) x.chk.checked = false;
+				x.wrap.className = `abc-bport${dis ? ' is-locked' : ''}`;
+				x.lblSpan.textContent = sameUplink ? `LAN ${x.p.slice(3)} (${_('WAN Port')})`
+					: (usedOther ? `LAN ${x.p.slice(3)} (${_('Locked')})`
+					: `LAN ${x.p.slice(3)}${x.up ? ' (' + _('Active') + ')' : ''}`);
+			}
+			const modeCrossed = editingExisting && !createAsNew && ((n.mode != 'none' && m == 'none') || (n.mode == 'none' && m != 'none'));
+			const portCrossed = editingExisting && !createAsNew && !!curPort && selPort.value != curPort;
+			if (modeCrossed) {
+				const fromKind = (n.mode == 'none') ? _('Bridge') : _('Router');
+				const toKind = (m == 'none') ? _('Bridge') : _('Router');
+				warnTitle.textContent = _('Editing existing %s Mode profile: %s').format(fromKind, curIface);
+				warnDesc.textContent = _('Saving converts %s to %s Mode. Keep %s active and add a separate profile instead:').format(curIface, toKind, curIface);
+				warnNewLbl.textContent = _('Keep %s & Add New %s Instead').format(curIface, toKind);
+			} else if (portCrossed) {
+				warnTitle.textContent = _('Changing WAN Port of existing profile: %s').format(curIface);
+				warnDesc.textContent = _('Saving moves %s from %s to %s. To keep %s and ADD a second WAN on %s:').format(curIface, curPort, selPort.value, curIface, selPort.value);
+				warnNewLbl.textContent = _('Keep %s & Add New WAN on %s').format(curIface, selPort.value);
+			}
+			warnBox.hidden = !(modeCrossed || portCrossed);
 		};
 		selMode.addEventListener('change', syncMode);
+		selPort.addEventListener('change', syncMode);
 		syncMode();
 
 		const msg = E('span', { 'class': 'abc-msg' });
 		const cancelBtn = this.editWan ? E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => { this.editWan = null; this.drawInternet(); } }, [ _('Cancel') ]) : '';
-		const doSave = (rootPw, onDone) => {
+		const doSave = (rootPw, forceNew, onDone) => {
 			const bports = bpInputs.filter((x) => x.chk.checked && !x.chk.disabled).map((x) => x.p);
 			const bwifi = bwInputs.filter((x) => x.chk.checked).map((x) => x.sid);
-			callSetInternet(curIface, 'pon0', selSvc.value, inVlan.value, selPbit.value, inMtu.value, chkNat.checked, selIpMode.value, selMode.value, inUser.value, inPass.value, inSvc.value, inIp.value, inMask.value, inGw.value, inDns1.value, inDns2.value, bports, bwifi, rootPw || '').then((r) => {
+			const targetIface = (forceNew || isNew || createAsNew) ? '' : curIface;
+			callSetInternet(targetIface, selPort.value, selSvc.value, inVlan.value, selPbit.value, inMtu.value, chkNat.checked, selIpMode.value, selMode.value, inUser.value, inPass.value, inSvc.value, inIp.value, inMask.value, inGw.value, inDns1.value, inDns2.value, bports, bwifi, rootPw || '').then((r) => {
 				if (onDone) return onDone(r);
 				saveBtn.disabled = false;
+				if (saveAsNewBtn) saveAsNewBtn.disabled = false;
 				if (!r?.ok) {
 					msg.className = 'abc-msg bad';
 					msg.textContent = r?.error || _('Could not save Internet settings.');
@@ -576,16 +659,22 @@ return view.extend({
 			}).catch((e) => {
 				if (onDone) return onDone({ ok: false, error: e.message });
 				saveBtn.disabled = false;
+				if (saveAsNewBtn) saveAsNewBtn.disabled = false;
 				this.toast(e.message, false);
 			});
 		};
-		const promptRootAndSave = () => {
+		const promptRootAndSave = (forceNew) => {
 			const bports = bpInputs.filter((x) => x.chk.checked && !x.chk.disabled).map((x) => x.p);
 			const bwifi = bwInputs.filter((x) => x.chk.checked).map((x) => x.sid);
 			if (!bports.length && !bwifi.length) {
 				msg.className = 'abc-msg bad';
 				msg.textContent = _('Select at least one LAN or Wi-Fi port to bridge.');
 				return this.toast(msg.textContent, false);
+			}
+			const remainingUp = bpInputs.filter((x) => x.up && x.p != selPort.value && !x.otherWan && bports.indexOf(x.p) < 0);
+			if (!remainingUp.length && !bwifi.length) {
+				const ok = window.confirm(_('All currently active LAN cables are selected for Bridge Mode. Make sure you can reach Router LAN on Wi-Fi or another port, otherwise Bridge save could lock you out. Continue?'));
+				if (!ok) return;
 			}
 			const rpInp = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'off', 'placeholder': _('Enter root password') });
 			const rpEye = E('button', { 'type': 'button', 'class': 'abc-eye', 'title': _('Show / Hide'), 'click': () => { rpInp.type = rpInp.type == 'password' ? 'text' : 'password'; } }, [ ic('eye') ]);
@@ -594,7 +683,7 @@ return view.extend({
 			const submitAuth = () => {
 				if (!rpInp.value) { rpErr.textContent = _('Enter the root password.'); rpInp.focus(); return; }
 				authBtn.disabled = true; rpErr.textContent = '';
-				doSave(rpInp.value, (r) => {
+				doSave(rpInp.value, forceNew, (r) => {
 					authBtn.disabled = false;
 					if (!r?.ok) {
 						rpErr.textContent = r?.error || _('Authorization failed.');
@@ -611,7 +700,7 @@ return view.extend({
 			rpInp.addEventListener('keydown', (ev) => { if (ev.key == 'Enter') submitAuth(); });
 			ui.showModal(_('Root Authorization Required'), [
 				E('p', { 'style': 'margin:0 0 12px;font-size:13.5px;color:var(--u-t2)' }, [
-					_('Bridge Mode modifies port bridging directly to the optical fibre line. Enter the technician (root) password to authorize saving.')
+					_('Bridge Mode modifies port bridging directly to the WAN uplink. Enter the technician (root) password to authorize saving.')
 				]),
 				E('div', { 'class': 'abc-field', 'style': 'margin-bottom:4px' }, [
 					E('label', {}, [ _('Root Password') ]),
@@ -625,12 +714,53 @@ return view.extend({
 			]);
 			window.setTimeout(() => rpInp.focus(), 80);
 		};
-		const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => {
+		const submitInternet = (forceNew) => {
 			msg.textContent = '';
-			if (selMode.value == 'none') return promptRootAndSave();
+			if (selMode.value == 'none') return promptRootAndSave(forceNew);
 			saveBtn.disabled = true;
-			doSave('');
-		} }, [ ic('check'), isNew ? _('Add WAN Profile') : _('Save & Connect') ]);
+			if (saveAsNewBtn) saveAsNewBtn.disabled = true;
+			doSave('', forceNew);
+		};
+		const saveAsNewBtn = editingExisting ? E('button', { 'type': 'button', 'class': 'abs-pill-btn primary', 'click': () => submitInternet(true) }, [ ic('plus'), _('Save as New Profile') ]) : null;
+		const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => submitInternet(false) }, [ ic('check'), (isNew || createAsNew) ? _('Add WAN Profile') : (editingExisting ? _('Update %s').format(curIface) : _('Save & Connect')) ]);
+
+		const activeOnPort = (curPort == 'lan1') ? lan1Online : ponOnline;
+		const activeIpOnPort = (curPort == 'lan1') ? this.inet?.lan1_ip : this.inet?.pon_ip;
+		const mw = (this.fstat && this.fstat.multiwan) || (this.inet && this.inet.multiwan) || {};
+		const routerRows = rows.filter((r) => r.mode != 'none');
+		let mwCard = null;
+		if (mw.installed && (routerRows.length > 0 || (mw.wans || []).length > 0)) {
+			const selMwMode = E('select', { 'class': 'cbi-input-select' }, [
+				E('option', { 'value': 'failover', 'selected': (mw.mode || 'failover') == 'failover' ? '' : null }, [ _('Failover (Primary + Backup)') ]),
+				E('option', { 'value': 'balance', 'selected': mw.mode == 'balance' ? '' : null }, [ _('Load Balance (Split Traffic)') ]),
+				E('option', { 'value': 'off', 'selected': mw.mode == 'off' ? '' : null }, [ _('Manual Metric Only (Off)') ])
+			]);
+			const mwMsg = E('span', { 'class': 'abc-msg' });
+			const actIface = mw.active || this.inet?.wan_iface || '';
+			mwCard = E('div', { 'class': 'abc-card' }, [
+				E('div', { 'class': 'abc-card-h abc-dev-h' }, [
+					E('div', { 'class': 'abc-card-t' }, [ ic('git-branch'), E('strong', {}, [ _('Multi-WAN & Failover Policy') ]) ]),
+					E('span', { 'class': `abc-badge ${actIface ? 'strong' : 'fair'}` }, [ actIface ? _('Active Uplink: %s').format(actIface) : _('Waiting for Uplink') ])
+				]),
+				E('div', { 'class': 'abc-row2' }, [
+					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Multi-WAN Mode') ]), selMwMode ]),
+					E('div', { 'class': 'abc-field', 'style': 'display:flex;align-items:flex-end;gap:10px' }, [
+						E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'click': () => {
+							mwMsg.textContent = _('Applying Multi-WAN policy…');
+							callSetMultiwan(selMwMode.value, '').then((res) => {
+								if (!res?.ok) { mwMsg.textContent = res?.error || _('Failed.'); return this.toast(res?.error || _('Failed.'), false); }
+								this.toast(_('Multi-WAN mode updated to %s.').format(res.mode), true);
+								window.setTimeout(() => this.refreshAll(), 1500);
+							});
+						} }, [ _('Apply Policy') ]),
+						mwMsg
+					])
+				]),
+				E('p', { 'class': 'abc-note', 'style': 'margin:6px 0 0' }, [
+					_('Use "Make Primary" on any Router WAN row below to choose the preferred connection; in Failover mode traffic switches automatically if the primary goes down.')
+				])
+			]);
+		}
 
 		dom.content(this.body, [
 			E('div', { 'class': 'abc-card' }, [
@@ -638,25 +768,27 @@ return view.extend({
 					E('div', { 'class': 'abc-card-t' }, [
 						ic('globe'),
 						E('div', {}, [
-							E('strong', {}, [ isNew ? _('New PON WAN Profile') : _('PON WAN Profile (%s)').format(n.device || 'pon0') ]),
+							E('strong', {}, [ isNew ? _('New WAN Profile') : _('WAN Profile: %s').format(n.label || n.device || (curPort == 'lan1' ? 'LAN 1 (lan1)' : 'PON (pon0)')) ]),
 							E('small', { 'class': 'abc-card-sub' }, [
-								ponOnline ? _('PON Connected · IP %s').format(this.inet.pon_ip || '-') : _('PON currently disconnected')
+								activeOnPort ? _('%s Connected · IP %s').format(curPort == 'lan1' ? 'LAN 1' : 'PON', activeIpOnPort || '-') : _('%s currently disconnected').format(curPort == 'lan1' ? 'LAN 1' : 'PON')
 							])
 						])
 					]),
-					E('span', { 'class': `abc-state-pill is-${ponOnline ? 'ok' : 'off'}` }, [
+					E('span', { 'class': `abc-state-pill is-${activeOnPort ? 'ok' : 'off'}` }, [
 						E('i', { 'class': 'abc-state-dot' }),
-						ponOnline ? _('Online') : _('Offline')
+						activeOnPort ? _('Online') : _('Offline')
 					])
 				]),
+				warnBox,
 				E('div', { 'class': 'abc-row2' }, [
-					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Service Type') ]), selSvc ]),
-					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('WAN Port (Locked)') ]), wanPort, E('small', {}, [ _('Only optical PON (pon0) is selectable.') ]) ])
+					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('WAN Port') ]), selPort ]),
+					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Service Type') ]), selSvc ])
 				]),
 				E('div', { 'class': 'abc-row2' }, [
 					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Connection Type') ]), selMode ]),
 					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('VLAN ID') ]), inVlan ])
 				]),
+				lan1Hint,
 				E('details', { 'class': 'abc-details', 'style': 'margin-bottom:14px' }, [
 					E('summary', {}, [ _('Advanced WAN Options (802.1p, MTU, NAT, IPv6)') ]),
 					E('div', { 'class': 'abc-row2' }, [
@@ -674,8 +806,9 @@ return view.extend({
 				staticBox,
 				dhcpBox,
 				bridgeBox,
-				E('div', { 'class': 'abc-actions' }, [ msg, cancelBtn, saveBtn ])
+				E('div', { 'class': 'abc-actions' }, [ msg, cancelBtn, saveAsNewBtn || '', saveBtn ])
 			]),
+			mwCard || '',
 			this.wanRowsCard(rows, true)
 		]);
 	},
@@ -708,7 +841,7 @@ return view.extend({
 						E('div', {}, [
 							E('h2', { 'class': 'abs-hero-title' }, [ online ? _('Your Internet is Online') : _('No Internet Connection') ]),
 							E('p', { 'class': 'abs-hero-sub' }, [
-								online ? _('WAN IP %s · Uptime %s').format(o.wan_ip || '-', fmtUptime(o.uptime)) :
+								online ? _('WAN IP %s · %s · Uptime %s').format(o.wan_ip || '-', o.wan_port == 'pon0' ? 'PON' : (o.wan_port && o.wan_port.indexOf('lan') == 0 ? ('LAN ' + o.wan_port.slice(3)) : 'WAN'), fmtUptime(o.uptime)) :
 									_('Please check your fibre/cable connection or contact ABSNet support.')
 							])
 						])

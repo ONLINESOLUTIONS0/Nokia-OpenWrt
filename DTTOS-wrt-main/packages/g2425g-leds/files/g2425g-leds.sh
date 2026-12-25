@@ -2,7 +2,7 @@
 # G-2425G status LEDs, polled every 5 s:
 #   LINK     (green:pon)        on: GPON downstream locked   blink: searching
 #   AUTH     (green:auth)       on: ONU in O5                blink: O2-O4
-#   INTERNET (green:wan-online) on: a default route exists
+#   INTERNET (green:wan-online) on: active default route reaches Google (8.8.8.8 / 8.8.4.4 / 1.1.1.1 / IPv6)
 #   VOIP     (green:voip)       on: a SIP account is registered
 #   TEL1     (green:tel-1)      on: line ready  blink: off-hook or in a call
 # Writes only on change. While /var/run/leds-off exists (LED button) nothing
@@ -80,7 +80,30 @@ gpon() {
 }
 
 internet() {
-	if [ -n "$(ip -4 route show default 2>/dev/null)$(ip -6 route show default 2>/dev/null)" ]; then
+	local ok=0 dev checked=" "
+	for dev in $(ip -4 route show default 2>/dev/null | sed -n '/ linkdown/d; s/.*[[:space:]]dev \([^[:space:]]*\).*/\1/p'); do
+		[ -n "$dev" ] || continue
+		case "$checked" in *" $dev "*) continue ;; esac
+		checked="$checked$dev "
+		if ping -4 -c 1 -W 1 -w 1 -I "$dev" 8.8.8.8 >/dev/null 2>&1 || \
+		   ping -4 -c 1 -W 1 -w 1 -I "$dev" 1.1.1.1 >/dev/null 2>&1; then
+			ok=1
+			break
+		fi
+	done
+	if [ "$ok" = 0 ]; then
+		checked=" "
+		for dev in $(ip -6 route show default 2>/dev/null | sed -n '/ linkdown/d; s/.*[[:space:]]dev \([^[:space:]]*\).*/\1/p'); do
+			[ -n "$dev" ] || continue
+			case "$checked" in *" $dev "*) continue ;; esac
+			checked="$checked$dev "
+			if ping -6 -c 1 -W 1 -w 1 -I "$dev" 2001:4860:4860::8888 >/dev/null 2>&1; then
+				ok=1
+				break
+			fi
+		done
+	fi
+	if [ "$ok" = 1 ]; then
 		led $NET on
 	else
 		led $NET off

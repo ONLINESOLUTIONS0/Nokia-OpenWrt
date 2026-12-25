@@ -1050,3 +1050,891 @@ export function sync_boot_and_timers() {
 	// 3. Recompute active bedtime blocks & per-device QoS nftables rules
 	return sync_controls(false);
 }
+
+// =========================================================================
+// Shared WAN / Ethernet WAN (lan1) / Bridge / Multi-WAN helpers (root + admin)
+// =========================================================================
+
+export const ALLOWED_SERVICES = [ 'INTERNET', 'TR069', 'VOICE', 'INTERNET_TR069', 'INTERNET_VOICE', 'TR069_VOICE', 'INTERNET_TR069_VOICE', 'OTHER' ];
+export const LAN_PORTS = [ 'lan1', 'lan2', 'lan3', 'lan4' ];
+
+export function is_bridge_proto(p) {
+	return p == 'none';
+}
+
+export function valid_wan_iface(iface) {
+	return iface == 'wan' || iface == 'wan2' || match(iface, /^wan2?_[a-z0-9_]{1,12}$/) != null;
+}
+
+export function ip_to_int(ip) {
+	const p = split(`${ip}`, '.');
+	if (length(p) != 4) return null;
+	return ((+p[0] * 16777216) + (+p[1] * 65536) + (+p[2] * 256) + (+p[3]));
+}
+
+export function prefix_to_mask_int(bits) {
+	const b = +bits;
+	if (b <= 0) return 0;
+	if (b >= 32) return 4294967295;
+	let m = 0, step = 2147483648;
+	for (let i = 0; i < b; i++) {
+		m += step;
+		step = int(step / 2);
+	}
+	return m;
+}
+
+export function ip4_subnet_overlap(ip_a, mask_a, ip_b, mask_b) {
+	if (!valid_ipv4(ip_a) || !valid_ipv4(ip_b))
+		return false;
+	const ia = ip_to_int(ip_a), ib = ip_to_int(ip_b);
+	const ma = valid_ipv4(mask_a) ? ip_to_int(mask_a) : prefix_to_mask_int(match(`${mask_a ?? ''}`, /^[0-9]+$/) ? +mask_a : 24);
+	const mb = valid_ipv4(mask_b) ? ip_to_int(mask_b) : prefix_to_mask_int(match(`${mask_b ?? ''}`, /^[0-9]+$/) ? +mask_b : 24);
+	if (ia == null || ib == null || ma == null || mb == null)
+		return false;
+	const common = ma & mb;
+	if (common == 0) return false;
+	return ((ia & common) == (ib & common));
+}
+
+export function port_of_wan_cfg(un, name, live_obj) {
+	const s = (un && name) ? (un.get_all('network', name) ?? {}) : {};
+	const candidates = [ `${s.absnet_pon_dev ?? ''}`, `${s.device ?? ''}`, `${live_obj?.device ?? ''}`, `${live_obj?.l3_device ?? ''}` ];
+	for (let raw in candidates) {
+		const m = match(raw, /^(pon0|lan[1-4])(\.|$)/);
+		if (m) return m[1];
+		const bm = match(raw, /^br-(wan.*)$/);
+		if (bm && un) {
+			const br = un.get_all('network', `br_${bm[1]}`) ?? {};
+			for (let mp in as_list(br.ports)) {
+				const pm = match(`${mp}`, /^(pon0|lan[1-4])(\.|$)/);
+				if (pm) return pm[1];
+			}
+		}
+	}
+	if (name == 'usb') return 'usb';
+	if (name == 'wan2' || match(name, /^wan2_/)) return 'lan1';
+	if (name == 'wan' || match(name, /^wan_/)) return 'pon0';
+	return '';
+}
+
+export function read_sys_mac(path) {
+	const raw = lc(trim(readfile(path) ?? ''));
+	return match(raw, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) ? raw : '';
+}
+
+export function pick_bridge_mac(up_dev, used_macs) {
+	const pon_mac = read_sys_mac('/sys/class/net/pon0/address');
+	if (substr(`${up_dev ?? ''}`, 0, 4) == 'pon0' && pon_mac && !used_macs[pon_mac]) {
+		used_macs[pon_mac] = true;
+		return pon_mac;
+	}
+	const base = pon_mac || read_sys_mac('/sys/class/net/eth0/address') || 'ac:37:28:99:91:00';
+	const octs = map(split(base, ':'), (x) => hex(x) ?? 0);
+	octs[0] = (octs[0] | 0x02) & 0xfe;
+	for (let step = 1; step <= 250; step++) {
+		const last = (octs[5] + step) & 0xff;
+		const cand = sprintf('%02x:%02x:%02x:%02x:%02x:%02x', octs[0], octs[1], octs[2], octs[3], octs[4], last);
+		if (!used_macs[cand]) {
+			used_macs[cand] = true;
+			return cand;
+		}
+	}
+	return 'ae:37:28:99:91:fe';
+}
+
+export function pick_wan_iface(un, port, service_type, vlan, mode) {
+	const free = (id) => valid_wan_iface(id) && !un.get('network', id);
+	if (port == 'lan1') {
+		if (free('wan2')) return 'wan2';
+		for (let i = 2; i <= 20; i++)
+			if (free(`wan2_${i}`)) return `wan2_${i}`;
+	}
+	if (mode == 'none') {
+		if (free('wan_br')) return 'wan_br';
+		for (let i = 2; i <= 30; i++)
+			if (free(`wan_b${i}`)) return `wan_b${i}`;
+	}
+	if (index(service_type, 'INTERNET') >= 0) {
+		if (free('wan')) return 'wan';
+		for (let i = 2; i <= 30; i++)
+			if (free(`wan_${i}`)) return `wan_${i}`;
+	}
+	const fixed = service_type == 'TR069' ? [ 'wan_tr069', 'wan_tr' ]
+		: (service_type == 'VOICE' ? [ 'wan_voice', 'wan_vo' ]
+		: (service_type == 'TR069_VOICE' ? [ 'wan_mgmt', 'wan_mg' ]
+		: [ length(vlan) && length(vlan) <= 4 ? `wan_v${vlan}` : 'wan_oth', 'wan_o' ]));
+	if (free(fixed[0])) return fixed[0];
+	for (let i = 2; i <= 20; i++)
+		if (free(`${fixed[1]}${i}`)) return `${fixed[1]}${i}`;
+	return '';
+}
+
+export function read_multiwan_cfg(un, live_info) {
+	const enabled = !!access('/etc/config/cortex-multiwan');
+	const out = { installed: enabled, mode: 'failover', steering: false, active: null, wans: [] };
+	if (!enabled) return out;
+	const um = cursor(); um.load('cortex-multiwan');
+	const main = um.get_all('cortex-multiwan', 'main') ?? {};
+	out.mode = `${main.mode ?? 'failover'}`;
+	let st = null;
+	try { st = json(readfile('/tmp/cortex-multiwan/status.json') ?? ''); } catch (e) { st = null; }
+	const st_live = {};
+	if (type(st) == 'object') {
+		out.steering = !!st.steering;
+		out.active = st.active ?? null;
+		for (let w in (st.wans ?? [])) st_live[w.name] = w;
+	}
+	const list = [];
+	um.foreach('cortex-multiwan', 'wan', (s) => {
+		const nm = s['.name'];
+		if (!nm || !un.get('network', nm)) return;
+		const lv = live_info?.live?.[nm] ?? {};
+		const sl = st_live[nm] ?? {};
+		push(list, {
+			name: nm,
+			port: port_of_wan_cfg(un, nm, null),
+			priority: +(s.priority ?? 99) || 99,
+			weight: +(s.weight ?? 50) || 50,
+			enabled: s.enabled != '0',
+			up: !!(sl.up ?? lv.up),
+			healthy: sl.healthy ?? (lv.up ? true : false),
+			rtt: sl.rtt ?? null,
+			share: sl.share ?? 0
+		});
+	});
+	sort(list, (a, b) => a.priority - b.priority);
+	out.wans = list;
+	return out;
+}
+
+export function read_ifaces_live(opt, un) {
+	const live = {};
+	const onu_st = opt?.onu_state ?? 'O1';
+	const onu_o5 = (onu_st == 'O5');
+	const lan_cfg = un ? (un.get_all('network', 'lan') ?? {}) : {};
+	const lan_ip = `${lan_cfg.ipaddr ?? '192.168.1.254'}`;
+	const lan_mask = `${lan_cfg.netmask ?? '255.255.255.0'}`;
+	let mw_st = null;
+	try { mw_st = json(readfile('/tmp/cortex-multiwan/status.json') ?? ''); } catch (e) { mw_st = null; }
+	const mw_active = (type(mw_st) == 'object' && mw_st.steering && mw_st.active) ? `${mw_st.active}` : '';
+
+	let wan_up = false, wan_ip = null, wan_proto = '', wan_iface = '', wan_gw = '', wan_dns = [], wan_port = '';
+	const candidates = [];
+	const ub = connect();
+	if (ub) {
+		const dump = ub.call('network.interface', 'dump') ?? {};
+		for (let i in (dump.interface ?? [])) {
+			const nm = `${i.interface ?? ''}`;
+			const a4 = i['ipv4-address'] ?? [];
+			const routes = i.route ?? [];
+			let gw = '';
+			for (let r in routes) {
+				if (r.target == '0.0.0.0' && r.nexthop) { gw = r.nexthop; break; }
+			}
+			const port = port_of_wan_cfg(un, nm, i);
+			const is_pon = (port == 'pon0');
+			const is_lan_eth = (match(port, /^lan[1-4]$/) != null);
+			const lan_carrier = is_lan_eth ? (trim(readfile(`/sys/class/net/${port}/carrier`) ?? '0') == '1') : true;
+			const ipr = trim(`${i.proto ?? ''}`);
+			const svc = uc(trim(`${un ? (un.get('network', nm, 'absnet_service') ?? 'INTERNET') : 'INTERNET'}`));
+			const is_internet = (index(svc, 'INTERNET') >= 0) || (nm == 'usb');
+			const conflict = (length(a4) > 0 && ip4_subnet_overlap(a4[0].address, `${a4[0].mask ?? '24'}`, lan_ip, lan_mask))
+				|| (length(gw) > 0 && ip4_subnet_overlap(gw, '255.255.255.0', lan_ip, lan_mask));
+			const real_up = !is_bridge_proto(ipr) && (ipr != 'dhcpv6') && !!i.up && length(a4) > 0 && (is_pon ? onu_o5 : lan_carrier);
+			const info = {
+				up: real_up,
+				iface: nm,
+				port,
+				proto: i.proto ?? '',
+				ip: length(a4) > 0 ? a4[0].address : null,
+				gw,
+				dns: i['dns-server'] ?? [],
+				metric: +(i.metric ?? 0) || 0,
+				is_internet,
+				subnet_conflict: conflict,
+				uptime: real_up ? (i.uptime ?? 0) : 0,
+				onu_state: is_pon ? onu_st : null
+			};
+			live[nm] = info;
+			if (nm != 'loopback' && nm != 'lan' && nm != 'wan6' && nm != 'wan_6' && ipr != 'dhcpv6' && !match(nm, /^tailscale/) && real_up) {
+				push(candidates, info);
+			}
+		}
+		ub.disconnect();
+	}
+	if (length(candidates)) {
+		sort(candidates, (a, b) => {
+			const am = (length(mw_active) && a.iface == mw_active) ? 0 : 1;
+			const bm = (length(mw_active) && b.iface == mw_active) ? 0 : 1;
+			if (am != bm) return am - bm;
+			const ac = a.subnet_conflict ? 1 : 0, bc = b.subnet_conflict ? 1 : 0;
+			if (ac != bc) return ac - bc;
+			const ai = (a.is_internet && length(a.gw)) ? 0 : (a.is_internet ? 1 : 2);
+			const bi = (b.is_internet && length(b.gw)) ? 0 : (b.is_internet ? 1 : 2);
+			if (ai != bi) return ai - bi;
+			return a.metric - b.metric;
+		});
+		const best = candidates[0];
+		wan_up = true;
+		wan_ip = best.ip;
+		wan_proto = best.proto;
+		wan_iface = best.iface;
+		wan_port = best.port;
+		wan_gw = best.gw;
+		wan_dns = best.dns;
+	}
+	return { live, wan_up, wan_ip, wan_proto, wan_iface, wan_port, wan_gw, wan_dns };
+}
+
+export function read_wan_rows(un, live_info, opt) {
+	const onu_st = opt?.onu_state ?? 'O1';
+	const onu_o5 = (onu_st == 'O5');
+	const lan_cfg = un.get_all('network', 'lan') ?? {};
+	const lan_ip = `${lan_cfg.ipaddr ?? '192.168.1.254'}`;
+	const lan_mask = `${lan_cfg.netmask ?? '255.255.255.0'}`;
+	const mwan_prio = {};
+	if (access('/etc/config/cortex-multiwan')) {
+		const um = cursor(); um.load('cortex-multiwan');
+		um.foreach('cortex-multiwan', 'wan', (m) => {
+			mwan_prio[m['.name']] = +(m.priority ?? 99) || 99;
+		});
+	}
+	const rows = [];
+	un.foreach('network', 'interface', (s) => {
+		const name = s['.name'];
+		if (!name || name == 'lan' || name == 'loopback' || name == 'wan6' || name == 'wan_6' || !s.proto || s.proto == 'dhcpv6')
+			return;
+		const dev = `${s.absnet_pon_dev ?? s.device ?? ''}`;
+		const dm = match(dev, /^(pon0|lan[1-4])(\.([0-9]+))?$/);
+		if (!dm) return;
+		const port = dm[1];
+		const is_pon = (port == 'pon0');
+		const port_up = is_pon ? onu_o5 : (trim(readfile(`/sys/class/net/${port}/carrier`) ?? '0') == '1');
+		const lv = live_info.live[name] ?? { up: false, ip: null, gw: '', dns: [], uptime: 0, subnet_conflict: false };
+		const dns_cfg = as_list(s.dns);
+		const mode = `${s.proto ?? 'dhcp'}`;
+		const bports = as_list(s.absnet_bridge_ports);
+		const bwifi = as_list(s.absnet_bridge_wifi);
+		const bnames = [];
+		for (let p in bports) push(bnames, 'LAN ' + substr(p, 3));
+		for (let w in bwifi) push(bnames, w == 'default_radio1' ? '5 GHz' : (w == 'default_radio0' ? '2.4 GHz' : w));
+		const real_up = !!lv.up && port_up && mode != 'none';
+		const static_conflict = (mode == 'static') && (ip4_subnet_overlap(s.ipaddr, s.netmask ?? '255.255.255.0', lan_ip, lan_mask) || ip4_subnet_overlap(s.gateway, s.netmask ?? '255.255.255.0', lan_ip, lan_mask));
+		const subnet_conflict = !!lv.subnet_conflict || static_conflict;
+		const btag = length(bnames) ? ` · Bridge: ${join(', ', bnames)}` : '';
+		const reason = subnet_conflict ? `Subnet Conflict with LAN (${lan_ip})`
+			: (real_up ? ''
+			: (mode == 'none' ? (is_pon && !onu_o5 ? `ONU ${onu_st} · Bridge${btag}` : `Bridge Mode${btag}`)
+			: (is_pon && !onu_o5 ? `ONU ${onu_st} · Waiting for OLT`
+			: (!is_pon && !port_up ? 'Cable Disconnected' : 'Disconnected'))));
+		const svc = `${s.absnet_service ?? 'INTERNET'}`;
+		push(rows, {
+			iface: name,
+			port,
+			label: is_pon ? `PON (${dev})` : `LAN ${substr(port, 3)} (${dev})`,
+			device: dev,
+			vlan: dm[3] ?? '',
+			service_type: index(ALLOWED_SERVICES, svc) >= 0 ? svc : 'INTERNET',
+			pbit: `${s.absnet_pbit ?? ''}`,
+			mtu: `${s.mtu ?? ''}`,
+			nat: s.absnet_nat != '0' && mode != 'none',
+			ip_mode: s.ipv6 == '1' ? 'dual' : 'ipv4',
+			mode,
+			metric: `${s.metric ?? '0'}`,
+			priority: mwan_prio[name] ?? 99,
+			subnet_conflict,
+			bridge_ports: bports,
+			bridge_wifi: bwifi,
+			username: `${s.username ?? ''}`,
+			password: `${s.password ?? ''}`,
+			service: `${s.service ?? ''}`,
+			ip: lv.ip || `${s.ipaddr ?? ''}`,
+			ipaddr: `${s.ipaddr ?? ''}`,
+			netmask: `${s.netmask ?? '255.255.255.0'}`,
+			gateway: lv.gw || `${s.gateway ?? ''}`,
+			dns: length(lv.dns) ? lv.dns : dns_cfg,
+			dns1: dns_cfg[0] ?? '',
+			dns2: dns_cfg[1] ?? '',
+			uptime: real_up ? (lv.uptime ?? 0) : 0,
+			up: real_up,
+			onu_state: is_pon ? onu_st : null,
+			reason
+		});
+	});
+	return rows;
+}
+
+export function queue_net_reload(opt) {
+	const parts = [];
+	if (opt?.down_iface) push(parts, `/sbin/ifdown ${sh_quote(opt.down_iface)} >/dev/null 2>&1`);
+	push(parts, '/etc/init.d/network reload >/dev/null 2>&1');
+	if (type(opt?.ifup_list) == 'array') {
+		for (let ix in opt.ifup_list) {
+			if (length(`${ix ?? ''}`))
+				push(parts, `/sbin/ifup ${sh_quote(ix)} >/dev/null 2>&1`);
+		}
+	}
+	push(parts, 'sleep 1');
+	if (opt?.fw_changed || opt?.down_iface || length(opt?.ifup_list ?? []))
+		push(parts, '/etc/init.d/firewall reload >/dev/null 2>&1');
+	if (opt?.dns_changed)
+		push(parts, '/etc/init.d/dnsmasq reload >/dev/null 2>&1');
+	if (access('/etc/init.d/cortex-multiwan'))
+		push(parts, '/etc/init.d/cortex-multiwan reload >/dev/null 2>&1');
+	if (opt?.wifi_changed)
+		push(parts, '/sbin/wifi reload >/dev/null 2>&1');
+	const ph = popen(`(${join('; ', parts)}) &`, 'r');
+	if (ph) ph.close();
+}
+
+export function sync_multiwan_and_metrics(un, primary_iface) {
+	const cands = [];
+	un.foreach('network', 'interface', (s) => {
+		const nm = s['.name'];
+		if (!nm || nm == 'lan' || nm == 'loopback' || nm == 'wan6' || nm == 'wan_6' || !s.proto || s.proto == 'dhcpv6')
+			return;
+		if (is_bridge_proto(s.proto)) {
+			un.delete('network', nm, 'metric');
+			return;
+		}
+		if (valid_wan_iface(nm)) {
+			const svc = uc(trim(`${s.absnet_service ?? 'INTERNET'}`));
+			if (index(svc, 'INTERNET') >= 0) push(cands, nm);
+		} else if (nm == 'usb') {
+			push(cands, nm);
+		}
+	});
+
+	const has_mw = !!access('/etc/config/cortex-multiwan');
+	const old_prio = {};
+	const old_cfg = {};
+	let um = null;
+	if (has_mw) {
+		um = cursor();
+		um.load('cortex-multiwan');
+		if (!um.get('cortex-multiwan', 'main')) {
+			um.set('cortex-multiwan', 'main', 'settings');
+			um.set('cortex-multiwan', 'main', 'mode', 'failover');
+		}
+		um.foreach('cortex-multiwan', 'wan', (m) => {
+			old_prio[m['.name']] = +(m.priority ?? 99) || 99;
+			old_cfg[m['.name']] = m;
+		});
+	}
+
+	const wired_count = length(filter(cands, (c) => c != 'usb'));
+	sort(cands, (a, b) => {
+		if (primary_iface) {
+			if (a == primary_iface && b != primary_iface) return -1;
+			if (b == primary_iface && a != primary_iface) return 1;
+		}
+		const pa = (a == 'usb' && wired_count > 0 && primary_iface != 'usb') ? 90 : (old_prio[a] ?? (a == 'wan' ? 1 : 50));
+		const pb = (b == 'usb' && wired_count > 0 && primary_iface != 'usb') ? 90 : (old_prio[b] ?? (b == 'wan' ? 1 : 50));
+		if (pa != pb) return pa - pb;
+		return a == 'wan' ? -1 : (b == 'wan' ? 1 : (a < b ? -1 : (a > b ? 1 : 0)));
+	});
+
+	let main_idx = 0;
+	for (let i = 0; i < length(cands); i++) {
+		const nm = cands[i];
+		const mval = (nm == 'usb' && !primary_iface && !(old_prio['usb'] != null && old_prio['usb'] < 2)) ? '20'
+			: (main_idx == 0 ? '0' : `${main_idx * 10}`);
+		if (nm != 'usb') main_idx++;
+		un.set('network', nm, 'metric', mval);
+		if (um) {
+			if (!old_cfg[nm]) um.set('cortex-multiwan', nm, 'wan');
+			um.set('cortex-multiwan', nm, 'priority', `${i + 1}`);
+			if (!old_cfg[nm]?.weight) um.set('cortex-multiwan', nm, 'weight', '50');
+		}
+	}
+
+	if (um) {
+		for (let old_nm in keys(old_cfg)) {
+			if (index(cands, old_nm) < 0)
+				um.delete('cortex-multiwan', old_nm);
+		}
+		um.commit('cortex-multiwan');
+	}
+}
+
+export function rebuild_bridge_members(un, uw, port_ov, wifi_ov, check_lockout) {
+	const uplink_ports = {};
+	const bridge_wans = {};
+	const bridge_list = [];
+
+	un.foreach('network', 'interface', (s) => {
+		const nm = s['.name'];
+		if (!nm || nm == 'lan' || nm == 'loopback' || nm == 'wan6' || !s.proto)
+			return;
+		const dev = `${s.absnet_pon_dev ?? s.device ?? ''}`;
+		const lm = match(dev, /^(lan[1-4])(\.([0-9]+))?$/);
+		if (lm && valid_wan_iface(nm))
+			uplink_ports[lm[1]] = nm;
+		if (is_bridge_proto(s.proto) && valid_wan_iface(nm)) {
+			let up_dev = match(dev, /^(pon0|lan[1-4])(\.[0-9]+)?$/) ? dev : '';
+			if (!length(up_dev)) {
+				const br_d = un.get_all('network', `br_${nm}`) ?? {};
+				for (let mp in as_list(br_d.ports)) {
+					if (match(mp, /^(pon0|lan[1-4])(\.[0-9]+)?$/) && index(LAN_PORTS, mp) < 0) {
+						up_dev = mp;
+						break;
+					}
+				}
+			}
+			if (length(up_dev)) {
+				bridge_wans[nm] = up_dev;
+				push(bridge_list, nm);
+			}
+		}
+	});
+
+	const port_target = {};
+	for (let p in LAN_PORTS) {
+		if (uplink_ports[p]) {
+			if (port_ov && port_ov[p] != null)
+				return { ok: false, error: `LAN ${substr(p, 3)} is used as WAN uplink '${uplink_ports[p]}'.` };
+			continue;
+		}
+		let tgt = (port_ov && port_ov[p] != null) ? trim(`${port_ov[p]}`) : '';
+		if (!length(tgt)) {
+			tgt = 'lan';
+			for (let bi in bridge_list) {
+				const bp = as_list(un.get('network', bi, 'absnet_bridge_ports'));
+				if (index(bp, p) >= 0) { tgt = bi; break; }
+			}
+		}
+		if (tgt != 'lan' && !bridge_wans[tgt])
+			return { ok: false, error: `Target Bridge WAN '${tgt}' was not found.` };
+		port_target[p] = tgt;
+	}
+
+	const wifi_target = {};
+	const wifi_ids = [];
+	uw.foreach('wireless', 'wifi-iface', (w) => {
+		if (w.mode != 'ap' || w.network == 'abs_guest')
+			return;
+		const sid = w['.name'];
+		push(wifi_ids, sid);
+		let tgt = (wifi_ov && wifi_ov[sid] != null) ? trim(`${wifi_ov[sid]}`) : trim(`${w.network ?? 'lan'}`);
+		if (!length(tgt)) tgt = 'lan';
+		if (tgt != 'lan' && !bridge_wans[tgt]) {
+			if (wifi_ov && wifi_ov[sid] != null)
+				return;
+			tgt = 'lan';
+		}
+		wifi_target[sid] = tgt;
+	});
+
+	for (let sid in wifi_ids) {
+		if (wifi_target[sid] == null)
+			return { ok: false, error: `Target Bridge WAN '${wifi_ov[sid]}' was not found for Wi-Fi.` };
+	}
+
+	if (check_lockout) {
+		let lan_ports_cnt = 0;
+		for (let p in LAN_PORTS)
+			if (port_target[p] == 'lan') lan_ports_cnt++;
+		let lan_wifi_cnt = 0;
+		for (let sid in wifi_ids) {
+			if (wifi_target[sid] != 'lan') continue;
+			const w = uw.get_all('wireless', sid) ?? {};
+			const r = uw.get_all('wireless', w.device) ?? {};
+			if (w.disabled != '1' && r.disabled != '1')
+				lan_wifi_cnt++;
+		}
+		if (lan_ports_cnt == 0 && lan_wifi_cnt == 0)
+			return { ok: false, error: 'Keep at least one LAN port or enabled Wi-Fi SSID in Router Mode so you can access the router.' };
+	}
+
+	un.foreach('network', 'device', (d) => {
+		if (d.name == 'br-lan') {
+			const next = [];
+			for (let ep in as_list(d.ports)) {
+				if (index(LAN_PORTS, ep) < 0 && !uplink_ports[ep] && index(next, ep) < 0)
+					push(next, ep);
+			}
+			for (let p in LAN_PORTS) {
+				if (port_target[p] == 'lan' && index(next, p) < 0)
+					push(next, p);
+			}
+			un.set('network', d['.name'], 'ports', next);
+			return;
+		}
+		const bm = match(d['.name'] ?? '', /^br_(wan.*)$/);
+		if (bm && !bridge_wans[bm[1]])
+			un.delete('network', d['.name']);
+	});
+
+	const used_macs = {};
+	for (let sp in [ '/sys/class/net/br-lan/address', '/sys/class/net/eth0/address' ]) {
+		const sm = read_sys_mac(sp);
+		if (sm) used_macs[sm] = true;
+	}
+	un.foreach('network', 'device', (d) => {
+		const dn = d['.name'] ?? '';
+		if (dn != 'dev_lan1' && !match(dn, /^br_wan/) && valid_mac(d.macaddr))
+			used_macs[lc(norm_mac(d.macaddr))] = true;
+	});
+	if (!length(used_macs)) used_macs['ac:37:28:99:91:00'] = true;
+
+	for (let p in keys(uplink_ports)) {
+		const dsec = `dev_${p}`;
+		const cur = un.get_all('network', dsec) ?? {};
+		const cur_mac = valid_mac(cur.macaddr) ? lc(norm_mac(cur.macaddr)) : '';
+		const wan_mac = (cur_mac && !used_macs[cur_mac]) ? cur_mac : pick_bridge_mac(p, used_macs);
+		used_macs[wan_mac] = true;
+		un.set('network', dsec, 'device');
+		un.set('network', dsec, 'name', p);
+		un.set('network', dsec, 'macaddr', wan_mac);
+	}
+	for (let p in LAN_PORTS) {
+		if (!uplink_ports[p]) {
+			const dsec = `dev_${p}`;
+			if (un.get('network', dsec))
+				un.delete('network', dsec);
+		}
+	}
+
+	const bridge_by_dev = {};
+	for (let bi in bridge_list) {
+		const bp = [];
+		for (let p in LAN_PORTS)
+			if (port_target[p] == bi) push(bp, p);
+		const bw = [];
+		for (let sid in wifi_ids)
+			if (wifi_target[sid] == bi) push(bw, sid);
+		if (length(bp)) un.set('network', bi, 'absnet_bridge_ports', bp);
+		else un.delete('network', bi, 'absnet_bridge_ports');
+		if (length(bw)) un.set('network', bi, 'absnet_bridge_wifi', bw);
+		else un.delete('network', bi, 'absnet_bridge_wifi');
+
+		const br_sec = `br_${bi}`;
+		const br_name = `br-${bi}`;
+		const members = [ bridge_wans[bi] ];
+		for (let p in bp) push(members, p);
+		un.set('network', br_sec, 'device');
+		un.set('network', br_sec, 'name', br_name);
+		un.set('network', br_sec, 'type', 'bridge');
+		un.set('network', br_sec, 'macaddr', pick_bridge_mac(bridge_wans[bi], used_macs));
+		un.set('network', br_sec, 'stp', '0');
+		un.set('network', br_sec, 'igmp_snooping', '0');
+		un.set('network', br_sec, 'bridge_empty', '1');
+		un.set('network', br_sec, 'ipv6', '0');
+		un.set('network', br_sec, 'ports', members);
+		un.set('network', bi, 'device', br_name);
+		bridge_by_dev[bridge_wans[bi]] = br_name;
+	}
+
+	un.foreach('network', 'interface', (s) => {
+		const nm = s['.name'];
+		if (!nm || nm == 'lan' || nm == 'loopback' || nm == 'wan6' || !s.proto || is_bridge_proto(s.proto) || !valid_wan_iface(nm))
+			return;
+		const up_dev = `${s.absnet_pon_dev ?? s.device ?? ''}`;
+		if (!length(up_dev)) return;
+		const tgt_dev = bridge_by_dev[up_dev] ?? up_dev;
+		if (s.device != tgt_dev)
+			un.set('network', nm, 'device', tgt_dev);
+	});
+
+	let wifi_changed = false;
+	for (let sid in wifi_ids) {
+		const w = uw.get_all('wireless', sid) ?? {};
+		const cur = `${w.network ?? 'lan'}`;
+		if (cur != wifi_target[sid]) {
+			uw.set('wireless', sid, 'network', wifi_target[sid]);
+			wifi_changed = true;
+		}
+	}
+	return { ok: true, wifi_changed, bridge_list };
+}
+
+export function apply_wan_profile(a, opts) {
+	a = a ?? {};
+	const port = trim(`${a.port ?? 'pon0'}`);
+	if (index([ 'pon0', 'lan1' ], port) < 0)
+		return { ok: false, error: 'Supported WAN ports: Fibre (pon0) or Ethernet WAN (lan1).' };
+
+	const service_type = uc(trim(`${a.service_type ?? 'INTERNET'}`));
+	if (index(ALLOWED_SERVICES, service_type) < 0)
+		return { ok: false, error: 'Invalid service type.' };
+
+	const vlan_raw = trim(`${a.vlan ?? ''}`);
+	let vlan = '';
+	if (length(vlan_raw)) {
+		if (!match(vlan_raw, /^[0-9]{1,4}$/) || +vlan_raw < 1 || +vlan_raw > 4094)
+			return { ok: false, error: 'VLAN ID must be between 1 and 4094 (or leave blank).' };
+		vlan = `${+vlan_raw}`;
+	}
+
+	const pbit_raw = trim(`${a.pbit ?? ''}`);
+	let pbit = '';
+	if (length(pbit_raw)) {
+		if (!match(pbit_raw, /^[0-7]$/))
+			return { ok: false, error: '802.1p Priority must be 0 to 7.' };
+		pbit = pbit_raw;
+	}
+
+	const mtu_raw = trim(`${a.mtu ?? ''}`);
+	let mtu = '';
+	if (length(mtu_raw)) {
+		if (!match(mtu_raw, /^[0-9]{4}$/) || +mtu_raw < 1280 || +mtu_raw > 1500)
+			return { ok: false, error: 'MTU must be between 1280 and 1500.' };
+		mtu = `${+mtu_raw}`;
+	}
+
+	const ip_mode = (trim(`${a.ip_mode ?? 'ipv4'}`) == 'dual') ? 'dual' : 'ipv4';
+	const mode = lc(trim(`${a.mode ?? 'dhcp'}`));
+	if (index([ 'pppoe', 'dhcp', 'static', 'none' ], mode) < 0)
+		return { ok: false, error: 'Invalid connection mode.' };
+
+	if (mode == 'none' && opts?.verify_bridge_auth) {
+		if (!opts.verify_bridge_auth(`${a.root_password ?? ''}`))
+			return { ok: false, need_root: true, error: 'Incorrect root password. Bridge Mode was NOT saved.' };
+	}
+
+	const bports = [], bwifi = [];
+	const seen_p = {};
+	for (let p in as_list(a.bridge_ports)) {
+		const pn = lc(trim(`${p}`));
+		if (index(LAN_PORTS, pn) < 0)
+			return { ok: false, error: 'Invalid LAN port selected.' };
+		if (mode == 'none' && pn == port)
+			return { ok: false, error: `LAN ${substr(pn, 3)} cannot bridge to itself when used as the WAN uplink.` };
+		if (!seen_p[pn]) { seen_p[pn] = true; push(bports, pn); }
+	}
+	const uw_chk = cursor(); uw_chk.load('wireless');
+	const seen_w = {};
+	for (let sid in as_list(a.bridge_wifi)) {
+		const ws = trim(`${sid}`);
+		const wcfg = uw_chk.get_all('wireless', ws);
+		if (!wcfg || wcfg['.type'] != 'wifi-iface' || wcfg.mode != 'ap' || wcfg.network == 'abs_guest')
+			return { ok: false, error: 'Invalid Wi-Fi SSID selected.' };
+		if (!seen_w[ws]) { seen_w[ws] = true; push(bwifi, ws); }
+	}
+
+	const username = trim(`${a.username ?? ''}`);
+	const password = `${a.password ?? ''}`;
+	const service = trim(`${a.service ?? ''}`);
+	const ipaddr = trim(`${a.ipaddr ?? ''}`);
+	const netmask = trim(`${a.netmask ?? '255.255.255.0'}`);
+	const gateway = trim(`${a.gateway ?? ''}`);
+	const dns1 = trim(`${a.dns1 ?? ''}`);
+	const dns2 = trim(`${a.dns2 ?? ''}`);
+
+	const u = cursor(); u.load('network');
+	const uw = cursor(); uw.load('wireless');
+	const lan_cfg = u.get_all('network', 'lan') ?? {};
+	const lan_ip = `${lan_cfg.ipaddr ?? '192.168.1.254'}`;
+	const lan_mask = `${lan_cfg.netmask ?? '255.255.255.0'}`;
+
+	if (mode == 'pppoe') {
+		if (!length(username) || length(username) > 128 || has_ctrl(username))
+			return { ok: false, error: 'PPPoE username is required.' };
+		if (!length(password) || length(password) > 128 || has_ctrl(password))
+			return { ok: false, error: 'PPPoE password is required.' };
+		if (length(service) > 64 || has_ctrl(service))
+			return { ok: false, error: 'Invalid PPPoE service name.' };
+	} else if (mode == 'static') {
+		if (!valid_ipv4(ipaddr)) return { ok: false, error: 'Enter a valid IPv4 address.' };
+		if (!valid_ipv4(netmask)) return { ok: false, error: 'Enter a valid subnet mask.' };
+		if (!valid_ipv4(gateway)) return { ok: false, error: 'Enter a valid gateway IP.' };
+		if (ip4_subnet_overlap(ipaddr, netmask, lan_ip, lan_mask) || ip4_subnet_overlap(gateway, netmask, lan_ip, lan_mask))
+			return { ok: false, error: `WAN IP/gateway cannot overlap Router LAN (${lan_ip}/${lan_mask}). Use a different subnet.` };
+		if (length(dns1) && !valid_ipv4(dns1)) return { ok: false, error: 'Primary DNS must be a valid IPv4 address.' };
+		if (length(dns2) && !valid_ipv4(dns2)) return { ok: false, error: 'Secondary DNS must be a valid IPv4 address.' };
+	} else if (mode == 'dhcp') {
+		if (length(dns1) && !valid_ipv4(dns1)) return { ok: false, error: 'Primary DNS must be a valid IPv4 address.' };
+		if (length(dns2) && !valid_ipv4(dns2)) return { ok: false, error: 'Secondary DNS must be a valid IPv4 address.' };
+	}
+
+	const device = length(vlan) ? `${port}.${vlan}` : port;
+
+	let iface = trim(`${a.iface ?? ''}`);
+	if (!length(iface)) {
+		iface = pick_wan_iface(u, port, service_type, vlan, mode);
+		if (!length(iface))
+			return { ok: false, error: 'Maximum WAN profile limit reached.' };
+	}
+	if (!valid_wan_iface(iface))
+		return { ok: false, error: 'Invalid WAN profile identifier.' };
+
+	let conflict_iface = '';
+	const want_br = (mode == 'none');
+	u.foreach('network', 'interface', (s) => {
+		const nm = s['.name'];
+		if (!nm || nm == iface || nm == 'lan' || nm == 'loopback' || nm == 'wan6' || !s.proto)
+			return;
+		const d = `${s.absnet_pon_dev ?? s.device ?? ''}`;
+		if (d == device && (is_bridge_proto(s.proto) == want_br))
+			conflict_iface = nm;
+	});
+	if (length(conflict_iface))
+		return { ok: false, error: `${device} already has a ${want_br ? 'Bridge' : 'Router'} profile ('${conflict_iface}'). Edit '${conflict_iface}' or choose a different VLAN ID.` };
+
+	const existing = u.get_all('network', iface);
+	const prev_bports = as_list(existing?.absnet_bridge_ports);
+	const prev_bwifi = as_list(existing?.absnet_bridge_wifi);
+	const need_bounce = !!existing && (
+		`${existing.proto ?? ''}` != mode ||
+		`${existing.absnet_pon_dev ?? existing.device ?? ''}` != device ||
+		`${existing.device ?? ''}` != device
+	);
+	if (!existing) u.set('network', iface, 'interface');
+
+	for (let k in [ 'username', 'password', 'service', 'ipaddr', 'netmask', 'gateway', 'dns', 'peerdns', 'mtu', 'ipv6', 'metric', 'absnet_pbit', 'absnet_nat', 'absnet_service', 'absnet_pon_dev', 'absnet_bridge_ports', 'absnet_bridge_wifi', 'defaultroute' ])
+		u.delete('network', iface, k);
+
+	u.set('network', iface, 'absnet_pon_dev', device);
+	u.set('network', iface, 'proto', mode);
+	u.set('network', iface, 'absnet_service', service_type);
+	u.set('network', iface, 'absnet_nat', (a.nat === false || mode == 'none') ? '0' : '1');
+	if (length(pbit)) u.set('network', iface, 'absnet_pbit', pbit);
+	if (length(mtu)) u.set('network', iface, 'mtu', mtu);
+	u.set('network', iface, 'ipv6', (mode == 'none' || ip_mode != 'dual') ? '0' : '1');
+
+	if (index(service_type, 'INTERNET') < 0 || mode == 'none')
+		u.set('network', iface, 'defaultroute', '0');
+
+	const port_ov = {};
+	const wifi_ov = {};
+	if (mode == 'none') {
+		for (let p in prev_bports)
+			if (index(bports, p) < 0) port_ov[p] = 'lan';
+		for (let p in bports)
+			port_ov[p] = iface;
+		for (let sid in prev_bwifi)
+			if (index(bwifi, sid) < 0) wifi_ov[sid] = 'lan';
+		for (let sid in bwifi)
+			wifi_ov[sid] = iface;
+	} else {
+		for (let p in bports)
+			if (p != port) port_ov[p] = 'lan';
+		for (let sid in bwifi)
+			wifi_ov[sid] = 'lan';
+		u.set('network', iface, 'device', device);
+		const dl = [];
+		if (length(dns1)) push(dl, dns1);
+		if (length(dns2)) push(dl, dns2);
+		if (mode == 'pppoe') {
+			u.set('network', iface, 'username', username);
+			u.set('network', iface, 'password', password);
+			if (length(service)) u.set('network', iface, 'service', service);
+			if (length(dl)) { u.set('network', iface, 'peerdns', '0'); u.set('network', iface, 'dns', dl); }
+			else u.set('network', iface, 'peerdns', '1');
+		} else if (mode == 'dhcp') {
+			if (length(dl)) { u.set('network', iface, 'peerdns', '0'); u.set('network', iface, 'dns', dl); }
+			else u.set('network', iface, 'peerdns', '1');
+		} else if (mode == 'static') {
+			u.set('network', iface, 'ipaddr', ipaddr);
+			u.set('network', iface, 'netmask', netmask);
+			u.set('network', iface, 'gateway', gateway);
+			if (!length(dl)) { push(dl, '8.8.8.8'); push(dl, '1.1.1.1'); }
+			u.set('network', iface, 'dns', dl);
+		}
+	}
+
+	const rb = rebuild_bridge_members(u, uw, port_ov, wifi_ov, mode == 'none');
+	if (!rb.ok)
+		return rb;
+	const wifi_changed = !!rb.wifi_changed;
+	sync_multiwan_and_metrics(u, null);
+	u.commit('network');
+	if (wifi_changed) uw.commit('wireless');
+
+	const ud = cursor(); ud.load('dhcp');
+	let dns_changed = false;
+	if (mode != 'none') {
+		if (ud.get('dhcp', iface, 'ignore') != '1') {
+			ud.set('dhcp', iface, 'dhcp');
+			ud.set('dhcp', iface, 'interface', iface);
+			ud.set('dhcp', iface, 'ignore', '1');
+			dns_changed = true;
+		}
+	} else if (ud.get('dhcp', iface)) {
+		ud.delete('dhcp', iface);
+		dns_changed = true;
+	}
+	if (dns_changed) ud.commit('dhcp');
+
+	const fw = cursor(); fw.load('firewall');
+	let fw_changed = false;
+	fw.foreach('firewall', 'zone', (z) => {
+		if (z.name == 'wan') {
+			const nets = as_list(z.network);
+			if (mode != 'none' && index(nets, iface) < 0) {
+				push(nets, iface);
+				fw.set('firewall', z['.name'], 'network', nets);
+				fw_changed = true;
+			} else if (mode == 'none' && index(nets, iface) >= 0) {
+				fw.set('firewall', z['.name'], 'network', filter(nets, (x) => x != iface));
+				fw_changed = true;
+			}
+		}
+	});
+	if (fw_changed) fw.commit('firewall');
+
+	queue_net_reload({ down_iface: need_bounce ? iface : null, fw_changed, ifup_list: [ iface ], wifi_changed, dns_changed: true });
+
+	return { ok: true, iface, port, device, mode, service_type, bridge_ports: bports, bridge_wifi: bwifi };
+}
+
+export function delete_wan_profile(raw_iface) {
+	const iface = trim(`${raw_iface ?? ''}`);
+	if (!valid_wan_iface(iface))
+		return { ok: false, error: 'Invalid WAN profile.' };
+	const u = cursor(); u.load('network');
+	const uw = cursor(); uw.load('wireless');
+	const s = u.get_all('network', iface);
+	if (!s) return { ok: false, error: 'WAN profile not found.' };
+	u.delete('network', iface);
+	const rb = rebuild_bridge_members(u, uw, {}, {}, false);
+	if (!rb.ok) return rb;
+	const wifi_changed = !!rb.wifi_changed;
+	sync_multiwan_and_metrics(u, null);
+	u.commit('network');
+	if (wifi_changed) uw.commit('wireless');
+
+	const ud = cursor(); ud.load('dhcp');
+	if (ud.get('dhcp', iface) && ud.get('dhcp', iface, 'ignore') == '1') {
+		ud.delete('dhcp', iface);
+		ud.commit('dhcp');
+	}
+
+	const fw = cursor(); fw.load('firewall');
+	let fw_changed = false;
+	fw.foreach('firewall', 'zone', (z) => {
+		if (z.name == 'wan') {
+			const nets = as_list(z.network);
+			const filt = filter(nets, (x) => x != iface);
+			if (length(filt) != length(nets)) {
+				fw.set('firewall', z['.name'], 'network', filt);
+				fw_changed = true;
+			}
+		}
+	});
+	if (fw_changed) fw.commit('firewall');
+
+	queue_net_reload({ down_iface: iface, fw_changed, wifi_changed, dns_changed: true });
+	return { ok: true, iface };
+}
+
+export function apply_multiwan(raw_mode, raw_primary) {
+	const mode = lc(trim(`${raw_mode ?? ''}`));
+	const primary = trim(`${raw_primary ?? ''}`);
+	if (length(mode) && index([ 'failover', 'balance', 'off' ], mode) < 0)
+		return { ok: false, error: 'WAN mode must be failover, balance, or off.' };
+	const u = cursor(); u.load('network');
+	if (length(primary) && (!u.get('network', primary) || is_bridge_proto(u.get('network', primary, 'proto'))))
+		return { ok: false, error: 'Selected primary WAN interface was not found.' };
+	if (length(mode) && access('/etc/config/cortex-multiwan')) {
+		const um = cursor(); um.load('cortex-multiwan');
+		if (!um.get('cortex-multiwan', 'main')) um.set('cortex-multiwan', 'main', 'settings');
+		um.set('cortex-multiwan', 'main', 'mode', mode);
+		um.commit('cortex-multiwan');
+	}
+	sync_multiwan_and_metrics(u, length(primary) ? primary : null);
+	u.commit('network');
+	queue_net_reload({});
+	return { ok: true, mode: length(mode) ? mode : 'failover', primary };
+}
