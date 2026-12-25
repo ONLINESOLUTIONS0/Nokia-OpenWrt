@@ -597,6 +597,33 @@ function read_wan_rows(un, live_info, opt) {
 
 const LAN_PORTS = [ 'lan1', 'lan2', 'lan3', 'lan4' ];
 
+function read_sys_mac(path) {
+	const raw = lc(trim(readfile(path) ?? ''));
+	return match(raw, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) ? raw : '';
+}
+
+// Each WAN bridge needs a MAC distinct from br-lan (and from every other bridge)
+// so a bridge sharing lan1-4 never inherits eth0's MAC and flaps upstream switches.
+function pick_bridge_mac(up_dev, used_macs) {
+	const pon_mac = read_sys_mac('/sys/class/net/pon0/address');
+	if (substr(`${up_dev ?? ''}`, 0, 4) == 'pon0' && pon_mac && !used_macs[pon_mac]) {
+		used_macs[pon_mac] = true;
+		return pon_mac;
+	}
+	const base = pon_mac || read_sys_mac('/sys/class/net/eth0/address') || 'ac:37:28:99:91:00';
+	const octs = map(split(base, ':'), (x) => hex(x) ?? 0);
+	octs[0] = (octs[0] | 0x02) & 0xfe;
+	for (let step = 1; step <= 250; step++) {
+		const last = (octs[5] + step) & 0xff;
+		const cand = sprintf('%02x:%02x:%02x:%02x:%02x:%02x', octs[0], octs[1], octs[2], octs[3], octs[4], last);
+		if (!used_macs[cand]) {
+			used_macs[cand] = true;
+			return cand;
+		}
+	}
+	return 'ae:37:28:99:91:fe';
+}
+
 function is_bridge_proto(p) {
 	return p == 'none';
 }
@@ -753,6 +780,18 @@ function rebuild_bridge_members(un, uw, port_ov, wifi_ov, check_lockout) {
 			un.delete('network', d['.name']);
 	});
 
+	const used_macs = {};
+	for (let sp in [ '/sys/class/net/br-lan/address', '/sys/class/net/eth0/address' ]) {
+		const sm = read_sys_mac(sp);
+		if (sm) used_macs[sm] = true;
+	}
+	un.foreach('network', 'device', (d) => {
+		const dn = d['.name'] ?? '';
+		if (!match(dn, /^br_wan/) && valid_mac(d.macaddr))
+			used_macs[lc(norm_mac(d.macaddr))] = true;
+	});
+	if (!length(used_macs)) used_macs['ac:37:28:99:91:00'] = true;
+
 	const bridge_by_dev = {};
 	for (let bi in bridge_list) {
 		const bp = [];
@@ -773,6 +812,9 @@ function rebuild_bridge_members(un, uw, port_ov, wifi_ov, check_lockout) {
 		un.set('network', br_sec, 'device');
 		un.set('network', br_sec, 'name', br_name);
 		un.set('network', br_sec, 'type', 'bridge');
+		un.set('network', br_sec, 'macaddr', pick_bridge_mac(bridge_wans[bi], used_macs));
+		un.set('network', br_sec, 'stp', '0');
+		un.set('network', br_sec, 'igmp_snooping', '0');
 		un.set('network', br_sec, 'bridge_empty', '1');
 		un.set('network', br_sec, 'ipv6', '0');
 		un.set('network', br_sec, 'ports', members);
@@ -2447,12 +2489,22 @@ const methods = {
 				uf.set('firewall', sid, 'name', `Allow-Cortex-Web-WAN-IPv${n}`);
 				uf.set('firewall', sid, 'src', 'wan');
 				uf.set('firewall', sid, 'proto', 'tcp');
-				uf.set('firewall', sid, 'dest_port', '443');
+				uf.set('firewall', sid, 'dest_port', '80 443');
 				uf.set('firewall', sid, 'family', `ipv${n}`);
 				uf.set('firewall', sid, 'target', 'ACCEPT');
 				uf.delete('firewall', sid, 'enabled');
 			}
 			uf.commit('firewall');
+			const uuh = cursor(); uuh.load('uhttpd');
+			if (uuh.get('uhttpd', 'main')) {
+				const want_rfc = (v4 || v6) ? '0' : '1';
+				if (uuh.get('uhttpd', 'main', 'rfc1918_filter') != want_rfc) {
+					uuh.set('uhttpd', 'main', 'rfc1918_filter', want_rfc);
+					uuh.commit('uhttpd');
+					const uh = popen('/etc/init.d/uhttpd reload >/dev/null 2>&1 &', 'r');
+					if (uh) uh.close();
+				}
+			}
 			const ph = popen('/etc/init.d/firewall reload >/dev/null 2>&1 &', 'r');
 			if (ph) ph.close();
 			return { ok: true, ipv4: v4, ipv6: v6 };

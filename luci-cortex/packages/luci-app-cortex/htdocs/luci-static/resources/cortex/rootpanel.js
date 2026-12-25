@@ -1100,11 +1100,11 @@ return baseclass.extend({
 				]),
 				E('div', { 'class': 'abc-card' }, [
 					E('div', { 'class': 'abc-card-h' }, [
-						E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ _('Remote Web Access (WAN HTTPS 443)') ]) ]),
+						E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ _('Remote & Bridged-WAN Web Access') ]) ]),
 						E('span', { 'class': `abc-badge ${wwOpen ? 'fair' : 'strong'}` }, [ wwOpen ? _('Open on WAN') : _('Blocked (Recommended)') ])
 					]),
 					!hasPw ? E('p', { 'class': 'abc-info-p abr-warn-note' }, [ _('Set a root password above before enabling WAN web login.') ]) : '',
-					E('p', { 'class': 'abc-info-p' }, [ _('Opens HTTPS port 443 only — plain HTTP and SSH stay blocked from WAN. Needs a public IP (not CGNAT). For safer everyday remote access, use Tailscale.') ]),
+					E('p', { 'class': 'abc-info-p' }, [ _('Opens Web UI login (HTTPS 443 + HTTP→HTTPS redirect on 80) on WAN and bridged WAN interfaces. SSH stays LAN-only unless configured. Needs a reachable WAN/bridge IP.') ]),
 					E('div', { 'class': 'abc-row2' }, [
 						E('div', { 'class': 'abc-field abc-chk' }, [ togRow(chkWanV4, _('Allow WAN Web Login over IPv4')) ]),
 						E('div', { 'class': 'abc-field abc-chk' }, [ togRow(chkWanV6, _('Allow WAN Web Login over IPv6')) ])
