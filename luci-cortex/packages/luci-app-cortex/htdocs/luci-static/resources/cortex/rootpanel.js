@@ -19,6 +19,7 @@ const callAll = rpc.declare({ object: 'absnet.root', method: 'get_all', expect: 
 const callSlot = rpc.declare({ object: 'g2425g.slot', method: 'status', expect: { '': {} } });
 const callSetInet = rpc.declare({ object: 'absnet.root', method: 'set_internet', params: [ 'iface', 'port', 'service_type', 'vlan', 'pbit', 'mtu', 'nat', 'ip_mode', 'mode', 'username', 'password', 'service', 'ipaddr', 'netmask', 'gateway', 'dns1', 'dns2', 'bridge_ports', 'bridge_wifi' ], expect: { '': {} } });
 const callDelInet = rpc.declare({ object: 'absnet.root', method: 'del_internet', params: [ 'iface' ], expect: { '': {} } });
+const callSetMultiwan = rpc.declare({ object: 'absnet.root', method: 'set_multiwan', params: [ 'mode', 'primary' ], expect: { '': {} } });
 const callSetPortBindings = rpc.declare({ object: 'absnet.root', method: 'set_port_bindings', params: [ 'ports', 'wifi' ], expect: { '': {} } });
 const callSetWifi = rpc.declare({ object: 'absnet.root', method: 'set_wifi', params: [ 'sid', 'ssid', 'key', 'encryption', 'hidden', 'enabled', 'isolate', 'wmm', 'maxassoc', 'channel', 'htmode', 'txpower' ], expect: { '': {} } });
 const callAddWifi = rpc.declare({ object: 'absnet.root', method: 'add_wifi', params: [ 'device', 'ssid', 'key', 'encryption', 'hidden', 'isolate', 'maxassoc' ], expect: { '': {} } });
@@ -291,7 +292,7 @@ return baseclass.extend({
 		this.expanded = 'overview';
 		this.devQuery = '';
 		this.listTab = 'blacklist';
-		this.wanSel = (this.d.wan_status?.iface == 'wan2') ? 'lan1' : 'pon0';
+		this.wanSel = (this.d.wan_status?.port == 'lan1' || this.d.wan_status?.iface == 'wan2') ? 'lan1' : 'pon0';
 		this.wanEdit = null;
 		this.diagOut = '';
 		this.diagMeta = '';
@@ -1890,7 +1891,7 @@ return baseclass.extend({
 				E('button', { 'type': 'button', 'class': `abs-kpi abc-kpibtn tone-${online ? 'green' : 'red'}`, 'click': () => this.go('status', 'wan') }, [
 					E('div', { 'class': 'abs-kpi-top' }, [ E('span', { 'class': 'abs-kpi-ic' }, [ ic('globe') ]), E('span', { 'class': 'abs-kpi-lbl' }, [ _('WAN Status') ]) ]),
 					E('div', { 'class': 'abs-kpi-val' }, [ online ? _('Online') : _('Offline') ]),
-					E('div', { 'class': 'abs-kpi-sub' }, [ online ? `${ws.ip} · ${ws.iface == 'wan2' ? 'LAN 1' : 'PON'}` : `ONU ${opt.onu_state || 'O1'}` ])
+					E('div', { 'class': 'abs-kpi-sub' }, [ online ? `${ws.ip} · ${ws.port == 'pon0' ? 'PON' : (ws.port && ws.port.indexOf('lan') == 0 ? ('LAN ' + ws.port.slice(3)) : (ws.iface == 'wan2' ? 'LAN 1' : 'PON'))}` : `ONU ${opt.onu_state || 'O1'}` ])
 				]),
 				E('button', { 'type': 'button', 'class': 'abs-kpi abc-kpibtn tone-blue', 'click': () => this.go('status', 'optics') }, [
 					E('div', { 'class': 'abs-kpi-top' }, [ E('span', { 'class': 'abs-kpi-ic' }, [ ic('zap') ]), E('span', { 'class': 'abs-kpi-lbl' }, [ _('Optical RX') ]) ]),
@@ -2374,6 +2375,9 @@ return baseclass.extend({
 			warnDesc,
 			warnNewBtn
 		]);
+		const lan1Hint = E('p', { 'class': 'abc-note', 'style': 'margin:8px 0 0;color:var(--abc-warn,#b45309)', 'hidden': '' }, [
+			_('LAN 1 Ethernet WAN: plug upstream ISP/modem cable into the LAN 1 port (isolated from the LAN switch) and use a different subnet from Router LAN (%s).').format(this.d.lan?.ipaddr || '192.168.1.254')
+		]);
 
 		let prevSelMode = cur.mode || defNewMode;
 		const syncMode = () => {
@@ -2384,6 +2388,7 @@ return baseclass.extend({
 			pppBox.hidden = (m != 'pppoe');
 			staticBox.hidden = (m != 'static');
 			dnsBox.hidden = !(m == 'static' || m == 'dhcp');
+			lan1Hint.hidden = (selPort.value != 'lan1' || m == 'none');
 			bridgeBox.hidden = false;
 			routerActionsRow.hidden = (m == 'none');
 			if (m == 'none') {
@@ -2440,14 +2445,19 @@ return baseclass.extend({
 				}
 			});
 			const modeCrossed = editingExisting && !createAsNew && ((cur.mode != 'none' && m == 'none') || (cur.mode == 'none' && m != 'none'));
+			const portCrossed = editingExisting && !createAsNew && !!cur.port && selPort.value != cur.port;
 			if (modeCrossed) {
 				const fromKind = (cur.mode == 'none') ? _('Bridge') : _('Router');
 				const toKind = (m == 'none') ? _('Bridge') : _('Router');
 				warnTitle.textContent = _('Editing existing %s Mode profile: %s').format(fromKind, cur.iface);
 				warnDesc.textContent = _('Updating will convert %s to %s Mode. To keep %s running as %s and ADD a separate %s profile (even on the same VLAN %s):').format(cur.iface, toKind, cur.iface, fromKind, toKind, inVlan.value || 'port');
 				warnNewLbl.textContent = _('Keep %s & Add New %s Instead').format(cur.iface, toKind);
+			} else if (portCrossed) {
+				warnTitle.textContent = _('Changing WAN Port of existing profile: %s').format(cur.iface);
+				warnDesc.textContent = _('Saving will move %s from %s to %s. To keep %s active and ADD a second WAN profile on %s:').format(cur.iface, cur.port, selPort.value, cur.iface, selPort.value);
+				warnNewLbl.textContent = _('Keep %s & Add New WAN on %s').format(cur.iface, selPort.value);
 			}
-			warnBox.hidden = !modeCrossed;
+			warnBox.hidden = !(modeCrossed || portCrossed);
 		};
 		selMode.addEventListener('change', () => {
 			if (selMode.value == 'none') {
@@ -2496,6 +2506,42 @@ return baseclass.extend({
 		saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => submitProfile(false) }, [ ic('check'), saveBtnLbl ]);
 		saveAsNewBtn = editingExisting ? E('button', { 'type': 'button', 'class': 'abs-pill-btn primary', 'click': () => submitProfile(true) }, [ ic('plus'), _('Save as New Profile') ]) : null;
 
+		const mw = this.d.multiwan || {};
+		const routerRows = rows.filter((r) => r.mode != 'none');
+		let mwCard = null;
+		if (mw.installed && (routerRows.length > 0 || (mw.wans || []).length > 0)) {
+			const selMwMode = E('select', { 'class': 'cbi-input-select' }, [
+				E('option', { 'value': 'failover', 'selected': (mw.mode || 'failover') == 'failover' ? '' : null }, [ _('Failover (Primary + Backup)') ]),
+				E('option', { 'value': 'balance', 'selected': mw.mode == 'balance' ? '' : null }, [ _('Load Balance (Split Traffic)') ]),
+				E('option', { 'value': 'off', 'selected': mw.mode == 'off' ? '' : null }, [ _('Manual Metric Only (Off)') ])
+			]);
+			const mwMsg = E('span', { 'class': 'abc-msg' });
+			const actIface = mw.active || this.d.wan_status?.iface || '';
+			mwCard = E('div', { 'class': 'abc-card' }, [
+				E('div', { 'class': 'abc-card-h abc-dev-h' }, [
+					E('div', { 'class': 'abc-card-t' }, [ ic('git-branch'), E('strong', {}, [ _('Multi-WAN & Failover Policy') ]) ]),
+					E('span', { 'class': `abc-badge ${actIface ? 'strong' : 'fair'}` }, [ actIface ? _('Active Uplink: %s').format(actIface) : _('Waiting for Uplink') ])
+				]),
+				E('div', { 'class': 'abc-row2' }, [
+					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Multi-WAN Mode') ]), selMwMode ]),
+					E('div', { 'class': 'abc-field', 'style': 'display:flex;align-items:flex-end;gap:10px' }, [
+						E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'click': () => {
+							mwMsg.textContent = _('Applying Multi-WAN policy…');
+							callSetMultiwan(selMwMode.value, '').then((res) => {
+								if (!res?.ok) { mwMsg.textContent = res?.error || _('Failed.'); return this.toast(res?.error || _('Failed.'), false); }
+								this.toast(_('Multi-WAN mode updated to %s.').format(res.mode), true);
+								window.setTimeout(() => this.refreshAll(), 1500);
+							});
+						} }, [ _('Apply Policy') ]),
+						mwMsg
+					])
+				]),
+				E('p', { 'class': 'abc-note', 'style': 'margin:6px 0 0' }, [
+					_('Use "Make Primary" on any Router WAN row below to route internet through that WAN first; when failover is enabled, traffic automatically switches if the primary drops.')
+				])
+			]);
+		}
+
 		dom.content(this.body, [
 			E('div', { 'class': 'abc-card' }, [
 				E('div', { 'class': 'abc-card-h abc-dev-h' }, [
@@ -2517,7 +2563,7 @@ return baseclass.extend({
 					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Connection Mode') ]), selMode ]),
 					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('VLAN ID') ]), inVlan ])
 				]),
-				pppBox, staticBox, dnsBox, bridgeBox,
+				lan1Hint, pppBox, staticBox, dnsBox, bridgeBox,
 				E('details', { 'class': 'abc-details', 'style': 'margin-top:10px' }, [
 					E('summary', {}, [ _('Advanced WAN Options') ]),
 					E('div', { 'class': 'abc-row2' }, [
@@ -2531,18 +2577,27 @@ return baseclass.extend({
 				]),
 				E('div', { 'class': 'abc-actions' }, [ msg, saveAsNewBtn || '', saveBtn ])
 			]),
+			mwCard || '',
 			E('div', { 'class': 'abc-card' }, [
 				E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('list'), E('strong', {}, [ _('Configured WAN Connections') ]) ]) ]),
 				rows.length ? E('div', { 'class': 'abc-table-wrap' }, [
 					E('table', { 'class': 'abc-table' }, [
 						E('thead', {}, [ E('tr', {}, [ E('th', {}, [ _('Profile / Port') ]), E('th', {}, [ _('Service') ]), E('th', {}, [ _('Mode') ]), E('th', {}, [ _('Status') ]), E('th', {}, [ _('IP') ]), E('th', {}, [ '' ]) ]) ]),
 						E('tbody', {}, rows.map((r) => E('tr', {}, [
-							E('td', {}, [ E('strong', {}, [ r.label ]), E('small', { 'class': 'abc-card-sub' }, [ r.iface ]) ]),
+							E('td', {}, [ E('strong', {}, [ r.label ]), E('small', { 'class': 'abc-card-sub' }, [ r.iface + (r.mode != 'none' && r.priority < 99 ? ` · Prio #${r.priority}` : '') ]) ]),
 							E('td', {}, [ r.service_type ]),
 							E('td', {}, [ r.mode == 'none' ? _('Bridge Mode') : r.mode.toUpperCase() ]),
 							E('td', {}, [ E('span', { 'class': `abc-badge ${r.mode == 'none' ? 'fair' : (r.up ? 'strong' : 'blocked')}` }, [ r.mode == 'none' ? _('BRIDGE') : (r.up ? _('UP') : _('DOWN')) ]), r.reason ? E('small', { 'class': 'abc-card-sub' }, [ r.reason ]) : '' ]),
 							E('td', {}, [ r.ip || '-' ]),
 							E('td', { 'class': 'abc-tr-act' }, [
+								(r.mode != 'none' && routerRows.length > 1) ? E('button', { 'type': 'button', 'class': `abs-pill-btn nk-sm-btn${r.priority == 1 ? ' primary' : ''}`, 'click': () => {
+									callSetMultiwan('', r.iface).then((res) => {
+										if (!res?.ok) return this.toast(res?.error || _('Failed to set primary WAN.'), false);
+										this.toast(_('%s set as Primary WAN.').format(r.iface), true);
+										window.setTimeout(() => this.refreshAll(), 1500);
+									});
+								} }, [ r.priority == 1 ? _('Primary') : _('Make Primary') ]) : '',
+								(r.mode != 'none' && routerRows.length > 1) ? ' ' : '',
 								E('button', { 'type': 'button', 'class': `abs-pill-btn nk-sm-btn${(cur.iface == r.iface && !isNew) ? ' primary' : ''}`, 'click': () => {
 									this.wanEdit = r.iface;
 									this.wanNewMode = '';

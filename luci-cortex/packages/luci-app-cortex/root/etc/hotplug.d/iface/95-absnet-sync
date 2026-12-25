@@ -2,7 +2,7 @@
 
 [ "$ACTION" = "ifup" ] || exit 0
 case "$INTERFACE" in
-	wan|wan2|usb)
+	wan|wan[0-9]*|wan_*|usb)
 		[ -x /usr/libexec/absnet-sync ] && /usr/libexec/absnet-sync &
 		;;
 esac
