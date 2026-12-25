@@ -753,6 +753,7 @@ function rebuild_bridge_members(un, uw, port_ov, wifi_ov, check_lockout) {
 			un.delete('network', d['.name']);
 	});
 
+	const bridge_by_dev = {};
 	for (let bi in bridge_list) {
 		const bp = [];
 		for (let p in LAN_PORTS)
@@ -776,7 +777,21 @@ function rebuild_bridge_members(un, uw, port_ov, wifi_ov, check_lockout) {
 		un.set('network', br_sec, 'ipv6', '0');
 		un.set('network', br_sec, 'ports', members);
 		un.set('network', bi, 'device', br_name);
+		bridge_by_dev[bridge_wans[bi]] = br_name;
 	}
+
+	// If a routed WAN and a Bridge WAN share the same physical/VLAN uplink (e.g. pon0.4002),
+	// bind the routed WAN directly to the bridge netdev so both run simultaneously without L2 master conflicts.
+	un.foreach('network', 'interface', (s) => {
+		const nm = s['.name'];
+		if (!nm || nm == 'lan' || nm == 'loopback' || nm == 'wan6' || !s.proto || is_bridge_proto(s.proto) || !valid_wan_iface(nm))
+			return;
+		const up_dev = `${s.absnet_pon_dev ?? s.device ?? ''}`;
+		if (!length(up_dev)) return;
+		const tgt_dev = bridge_by_dev[up_dev] ?? up_dev;
+		if (s.device != tgt_dev)
+			un.set('network', nm, 'device', tgt_dev);
+	});
 
 	let wifi_changed = false;
 	for (let sid in wifi_ids) {
@@ -1286,16 +1301,17 @@ const methods = {
 				return { ok: false, error: 'Invalid WAN profile identifier.' };
 
 			let conflict_iface = '';
+			const want_br = (mode == 'none');
 			u.foreach('network', 'interface', (s) => {
 				const nm = s['.name'];
 				if (!nm || nm == iface || nm == 'lan' || nm == 'loopback' || nm == 'wan6' || !s.proto)
 					return;
 				const d = `${s.absnet_pon_dev ?? s.device ?? ''}`;
-				if (d == device)
+				if (d == device && (is_bridge_proto(s.proto) == want_br))
 					conflict_iface = nm;
 			});
 			if (length(conflict_iface))
-				return { ok: false, error: `${device} is already used by '${conflict_iface}'. Choose a different VLAN ID or WAN port.` };
+				return { ok: false, error: `${device} already has a ${want_br ? 'Bridge' : 'Router'} profile ('${conflict_iface}'). Edit '${conflict_iface}' or choose a different VLAN ID.` };
 
 			const existing = u.get_all('network', iface);
 			const prev_bports = as_list(existing?.absnet_bridge_ports);

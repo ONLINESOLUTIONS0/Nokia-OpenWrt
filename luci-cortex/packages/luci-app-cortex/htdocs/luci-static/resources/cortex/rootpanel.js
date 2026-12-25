@@ -2359,15 +2359,19 @@ return baseclass.extend({
 
 		let createAsNew = false;
 		const headTitle = E('strong', {}, [ isNew ? _('New WAN Connection (Kept Separate from Existing)') : _('WAN Connection · %s (%s)').format(cur.label || cur.iface, cur.iface) ]);
+		const warnTitle = E('strong', { 'style': 'display:block;font-size:13px;margin-bottom:4px' }, []);
+		const warnDesc = E('p', { 'class': 'abc-note', 'style': 'margin:0 0 8px' }, []);
+		const warnNewLbl = E('span', {}, []);
 		const warnNewBtn = E('button', { 'type': 'button', 'class': 'abs-pill-btn primary nk-sm-btn', 'click': () => {
 			createAsNew = true;
-			inVlan.value = (inVlan.value == (cur.vlan || '') && cur.vlan) ? '' : inVlan.value;
-			headTitle.textContent = _('New Bridge Connection (Existing %s Kept Active)').format(cur.iface);
+			headTitle.textContent = _('New WAN Connection (Existing %s Kept Active)').format(cur.iface);
 			warnBox.hidden = true;
-		} }, [ ic('plus'), _('Add as New Bridge Instead (Keep %s)').format(cur.iface) ]);
+			if (saveAsNewBtn) saveAsNewBtn.hidden = true;
+			if (saveBtnLbl) saveBtnLbl.textContent = _('Create New WAN Profile');
+		} }, [ ic('plus'), warnNewLbl ]);
 		const warnBox = E('div', { 'class': 'abc-bridge-box', 'style': 'margin-bottom:10px;border-color:rgba(245,158,11,0.45)', 'hidden': '' }, [
-			E('strong', { 'style': 'display:block;font-size:13px;margin-bottom:4px' }, [ _('Editing existing Router Mode profile: %s').format(cur.iface) ]),
-			E('p', { 'class': 'abc-note', 'style': 'margin:0 0 8px' }, [ _('Saving now will replace %s with Bridge Mode. Want to keep %s running in Router Mode and ADD Bridge Mode separately?').format(cur.iface, cur.iface) ]),
+			warnTitle,
+			warnDesc,
 			warnNewBtn
 		]);
 
@@ -2435,7 +2439,15 @@ return baseclass.extend({
 					x.tagEl.textContent = _(' [Router Mode]');
 				}
 			});
-			warnBox.hidden = !(editingExisting && !createAsNew && cur.mode != 'none' && m == 'none');
+			const modeCrossed = editingExisting && !createAsNew && ((cur.mode != 'none' && m == 'none') || (cur.mode == 'none' && m != 'none'));
+			if (modeCrossed) {
+				const fromKind = (cur.mode == 'none') ? _('Bridge') : _('Router');
+				const toKind = (m == 'none') ? _('Bridge') : _('Router');
+				warnTitle.textContent = _('Editing existing %s Mode profile: %s').format(fromKind, cur.iface);
+				warnDesc.textContent = _('Updating will convert %s to %s Mode. To keep %s running as %s and ADD a separate %s profile (even on the same VLAN %s):').format(cur.iface, toKind, cur.iface, fromKind, toKind, inVlan.value || 'port');
+				warnNewLbl.textContent = _('Keep %s & Add New %s Instead').format(cur.iface, toKind);
+			}
+			warnBox.hidden = !modeCrossed;
 		};
 		selMode.addEventListener('change', () => {
 			if (selMode.value == 'none') {
@@ -2448,7 +2460,10 @@ return baseclass.extend({
 		syncMode();
 
 		const msg = E('span', { 'class': 'abc-msg' });
-		const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => {
+		const saveBtnLbl = E('span', {}, [ isNew ? _('Create New WAN Profile') : _('Update %s').format(cur.iface || 'WAN') ]);
+		let saveBtn = null;
+		let saveAsNewBtn = null;
+		const submitProfile = (forceNew) => {
 			const bports = bpChks.filter((x) => x.chk.checked && !x.chk.disabled).map((x) => x.p);
 			const bwifi = bwChks.filter((x) => x.chk.checked && !x.chk.disabled).map((x) => x.sid);
 			if (selMode.value == 'none') {
@@ -2460,17 +2475,26 @@ return baseclass.extend({
 						return;
 				}
 			}
-			saveBtn.disabled = true; msg.textContent = '';
-			const targetIface = (isNew || createAsNew) ? '' : (cur.iface || '');
+			if (saveBtn) saveBtn.disabled = true;
+			if (saveAsNewBtn) saveAsNewBtn.disabled = true;
+			msg.textContent = '';
+			const targetIface = (forceNew || isNew || createAsNew) ? '' : (cur.iface || '');
 			callSetInet(targetIface, selPort.value, selSvc.value, inVlan.value, inPbit.value, inMtu.value, chkNat.checked, selIpMode.value, selMode.value, inUser.value, inPass.value, inSvc.value, inIp.value, inMask.value, inGw.value, inDns1.value, inDns2.value, bports, bwifi).then((r) => {
-				saveBtn.disabled = false;
+				if (saveBtn) saveBtn.disabled = false;
+				if (saveAsNewBtn) saveAsNewBtn.disabled = false;
 				if (!r?.ok) { msg.className = 'abc-msg bad'; msg.textContent = r?.error || _('Save failed.'); return this.toast(msg.textContent, false); }
 				this.wanNewMode = '';
 				this.wanEdit = r.iface;
 				this.toast(_('Saved %s on %s (%s).').format(r.iface, r.device, r.mode == 'none' ? 'BRIDGE' : r.mode.toUpperCase()), true);
 				window.setTimeout(() => this.refreshAll(), 2200);
-			}).catch((e) => { saveBtn.disabled = false; this.toast(e.message, false); });
-		} }, [ ic('check'), _('Save WAN Profile') ]);
+			}).catch((e) => {
+				if (saveBtn) saveBtn.disabled = false;
+				if (saveAsNewBtn) saveAsNewBtn.disabled = false;
+				this.toast(e.message, false);
+			});
+		};
+		saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => submitProfile(false) }, [ ic('check'), saveBtnLbl ]);
+		saveAsNewBtn = editingExisting ? E('button', { 'type': 'button', 'class': 'abs-pill-btn primary', 'click': () => submitProfile(true) }, [ ic('plus'), _('Save as New Profile') ]) : null;
 
 		dom.content(this.body, [
 			E('div', { 'class': 'abc-card' }, [
@@ -2482,7 +2506,7 @@ return baseclass.extend({
 					])
 				]),
 				isNew ? E('p', { 'class': 'abc-note', 'style': 'margin:0 0 10px' }, [
-					_('Adding a new profile creates a separate interface without modifying your existing WAN connections. Set a distinct VLAN ID or WAN port.')
+					_('Creates a separate profile without overwriting existing connections. You can run 1 Router profile and 1 Bridge profile on the same VLAN (e.g. 4002), or pick another VLAN ID.')
 				]) : '',
 				warnBox,
 				E('div', { 'class': 'abc-row2' }, [
@@ -2505,7 +2529,7 @@ return baseclass.extend({
 						E('div', { 'class': 'abc-field abc-chk' }, [ togRow(chkNat, _('Enable NAT')) ])
 					])
 				]),
-				E('div', { 'class': 'abc-actions' }, [ msg, saveBtn ])
+				E('div', { 'class': 'abc-actions' }, [ msg, saveAsNewBtn || '', saveBtn ])
 			]),
 			E('div', { 'class': 'abc-card' }, [
 				E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('list'), E('strong', {}, [ _('Configured WAN Connections') ]) ]) ]),
