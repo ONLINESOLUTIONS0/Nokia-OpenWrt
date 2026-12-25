@@ -505,8 +505,10 @@ function read_ifaces_live(opt) {
 				if (r.target == '0.0.0.0' && r.nexthop) { gw = r.nexthop; break; }
 			}
 			const is_pon = (i.interface == 'wan' || match(i.interface, /^wan_/) != null);
-			const lan1_carrier = (i.interface == 'wan2') ? (trim(readfile('/sys/class/net/lan1/carrier') ?? '0') == '1') : true;
-			const real_up = !!i.up && length(a4) > 0 && (is_pon ? onu_o5 : lan1_carrier);
+			const is_lan1 = (i.interface == 'wan2' || match(i.interface, /^wan2_/) != null);
+			const lan1_carrier = is_lan1 ? (trim(readfile('/sys/class/net/lan1/carrier') ?? '0') == '1') : true;
+			const ipr = trim(`${i.proto ?? ''}`);
+			const real_up = (ipr != 'none') && !!i.up && length(a4) > 0 && (is_pon ? onu_o5 : lan1_carrier);
 			live[i.interface] = {
 				up: real_up,
 				proto: i.proto ?? '',
@@ -593,31 +595,201 @@ function read_wan_rows(un, live_info, opt) {
 	return rows;
 }
 
-function restore_bridge_bindings(un, uw, iface, old_cfg) {
-	const old_ports = as_list(old_cfg?.absnet_bridge_ports);
-	if (length(old_ports)) {
-		un.foreach('network', 'device', (d) => {
-			if (d.name == 'br-lan') {
-				const cur = as_list(d.ports);
-				for (let p in old_ports) {
-					if (index([ 'lan1', 'lan2', 'lan3', 'lan4' ], p) >= 0 && index(cur, p) < 0)
-						push(cur, p);
-				}
-				un.set('network', d['.name'], 'ports', cur);
-			}
-		});
+const LAN_PORTS = [ 'lan1', 'lan2', 'lan3', 'lan4' ];
+
+function is_bridge_proto(p) {
+	return p == 'none';
+}
+
+function valid_wan_iface(iface) {
+	return iface == 'wan' || iface == 'wan2' || match(iface, /^wan_[a-z0-9_]{1,8}$/) != null;
+}
+
+function pick_wan_iface(un, port, service_type, vlan, mode) {
+	const free = (id) => valid_wan_iface(id) && !un.get('network', id);
+	if (port == 'lan1') {
+		if (free('wan2')) return 'wan2';
+		for (let i = 2; i <= 20; i++)
+			if (free(`wan2_${i}`)) return `wan2_${i}`;
 	}
-	const dev_sec = `br_${iface}`;
-	if (un.get('network', dev_sec))
-		un.delete('network', dev_sec);
-	let wifi_changed = false;
-	uw.foreach('wireless', 'wifi-iface', (w) => {
-		if (w.network == iface) {
-			uw.set('wireless', w['.name'], 'network', 'lan');
-			wifi_changed = true;
+	if (mode == 'none') {
+		if (free('wan_br')) return 'wan_br';
+		for (let i = 2; i <= 30; i++)
+			if (free(`wan_b${i}`)) return `wan_b${i}`;
+	}
+	if (index(service_type, 'INTERNET') >= 0) {
+		if (free('wan')) return 'wan';
+		for (let i = 2; i <= 30; i++)
+			if (free(`wan_${i}`)) return `wan_${i}`;
+	}
+	const fixed = service_type == 'TR069' ? [ 'wan_tr069', 'wan_tr' ]
+		: (service_type == 'VOICE' ? [ 'wan_voice', 'wan_vo' ]
+		: (service_type == 'TR069_VOICE' ? [ 'wan_mgmt', 'wan_mg' ]
+		: [ length(vlan) && length(vlan) <= 4 ? `wan_v${vlan}` : 'wan_oth', 'wan_o' ]));
+	if (free(fixed[0])) return fixed[0];
+	for (let i = 2; i <= 20; i++)
+		if (free(`${fixed[1]}${i}`)) return `${fixed[1]}${i}`;
+	return '';
+}
+
+function queue_net_reload(opt) {
+	const parts = [];
+	if (opt?.down_iface) push(parts, `/sbin/ifdown ${sh_quote(opt.down_iface)} >/dev/null 2>&1`);
+	if (opt?.fw_changed) push(parts, '/etc/init.d/firewall reload >/dev/null 2>&1');
+	push(parts, '/etc/init.d/network reload >/dev/null 2>&1');
+	for (let bi in (opt?.ifup_list ?? []))
+		push(parts, `/sbin/ifup ${sh_quote(bi)} >/dev/null 2>&1`);
+	if (opt?.wifi_changed) {
+		push(parts, 'sleep 1');
+		push(parts, '/sbin/wifi reload >/dev/null 2>&1');
+	}
+	const ph = popen(`(${join('; ', parts)}) &`, 'r');
+	if (ph) ph.close();
+}
+
+function rebuild_bridge_members(un, uw, port_ov, wifi_ov, check_lockout) {
+	const uplink_ports = {};
+	const bridge_wans = {};
+	const bridge_list = [];
+
+	un.foreach('network', 'interface', (s) => {
+		const nm = s['.name'];
+		if (!nm || nm == 'lan' || nm == 'loopback' || nm == 'wan6' || !s.proto)
+			return;
+		const dev = `${s.absnet_pon_dev ?? s.device ?? ''}`;
+		const lm = match(dev, /^(lan[1-4])(\.([0-9]+))?$/);
+		if (lm && valid_wan_iface(nm))
+			uplink_ports[lm[1]] = nm;
+		if (is_bridge_proto(s.proto) && valid_wan_iface(nm)) {
+			let up_dev = match(dev, /^(pon0|lan[1-4])(\.[0-9]+)?$/) ? dev : '';
+			if (!length(up_dev)) {
+				const br_d = un.get_all('network', `br_${nm}`) ?? {};
+				for (let mp in as_list(br_d.ports)) {
+					if (match(mp, /^(pon0|lan[1-4])(\.[0-9]+)?$/) && index(LAN_PORTS, mp) < 0) {
+						up_dev = mp;
+						break;
+					}
+				}
+			}
+			if (length(up_dev)) {
+				bridge_wans[nm] = up_dev;
+				push(bridge_list, nm);
+			}
 		}
 	});
-	return wifi_changed;
+
+	const port_target = {};
+	for (let p in LAN_PORTS) {
+		if (uplink_ports[p]) {
+			if (port_ov && port_ov[p] != null)
+				return { ok: false, error: `LAN ${substr(p, 3)} is used as WAN uplink '${uplink_ports[p]}'.` };
+			continue;
+		}
+		let tgt = (port_ov && port_ov[p] != null) ? trim(`${port_ov[p]}`) : '';
+		if (!length(tgt)) {
+			tgt = 'lan';
+			for (let bi in bridge_list) {
+				const bp = as_list(un.get('network', bi, 'absnet_bridge_ports'));
+				if (index(bp, p) >= 0) { tgt = bi; break; }
+			}
+		}
+		if (tgt != 'lan' && !bridge_wans[tgt])
+			return { ok: false, error: `Target Bridge WAN '${tgt}' was not found.` };
+		port_target[p] = tgt;
+	}
+
+	const wifi_target = {};
+	const wifi_ids = [];
+	uw.foreach('wireless', 'wifi-iface', (w) => {
+		if (w.mode != 'ap' || w.network == 'abs_guest')
+			return;
+		const sid = w['.name'];
+		push(wifi_ids, sid);
+		let tgt = (wifi_ov && wifi_ov[sid] != null) ? trim(`${wifi_ov[sid]}`) : trim(`${w.network ?? 'lan'}`);
+		if (!length(tgt)) tgt = 'lan';
+		if (tgt != 'lan' && !bridge_wans[tgt]) {
+			if (wifi_ov && wifi_ov[sid] != null)
+				return;
+			tgt = 'lan';
+		}
+		wifi_target[sid] = tgt;
+	});
+
+	for (let sid in wifi_ids) {
+		if (wifi_target[sid] == null)
+			return { ok: false, error: `Target Bridge WAN '${wifi_ov[sid]}' was not found for Wi-Fi.` };
+	}
+
+	if (check_lockout) {
+		let lan_ports_cnt = 0;
+		for (let p in LAN_PORTS)
+			if (port_target[p] == 'lan') lan_ports_cnt++;
+		let lan_wifi_cnt = 0;
+		for (let sid in wifi_ids) {
+			if (wifi_target[sid] != 'lan') continue;
+			const w = uw.get_all('wireless', sid) ?? {};
+			const r = uw.get_all('wireless', w.device) ?? {};
+			if (w.disabled != '1' && r.disabled != '1')
+				lan_wifi_cnt++;
+		}
+		if (lan_ports_cnt == 0 && lan_wifi_cnt == 0)
+			return { ok: false, error: 'Keep at least one LAN port or enabled Wi-Fi SSID in Router Mode so you can access the router.' };
+	}
+
+	un.foreach('network', 'device', (d) => {
+		if (d.name == 'br-lan') {
+			const next = [];
+			for (let ep in as_list(d.ports)) {
+				if (index(LAN_PORTS, ep) < 0 && !uplink_ports[ep] && index(next, ep) < 0)
+					push(next, ep);
+			}
+			for (let p in LAN_PORTS) {
+				if (port_target[p] == 'lan' && index(next, p) < 0)
+					push(next, p);
+			}
+			un.set('network', d['.name'], 'ports', next);
+			return;
+		}
+		const bm = match(d['.name'] ?? '', /^br_(wan.*)$/);
+		if (bm && !bridge_wans[bm[1]])
+			un.delete('network', d['.name']);
+	});
+
+	for (let bi in bridge_list) {
+		const bp = [];
+		for (let p in LAN_PORTS)
+			if (port_target[p] == bi) push(bp, p);
+		const bw = [];
+		for (let sid in wifi_ids)
+			if (wifi_target[sid] == bi) push(bw, sid);
+		if (length(bp)) un.set('network', bi, 'absnet_bridge_ports', bp);
+		else un.delete('network', bi, 'absnet_bridge_ports');
+		if (length(bw)) un.set('network', bi, 'absnet_bridge_wifi', bw);
+		else un.delete('network', bi, 'absnet_bridge_wifi');
+
+		const br_sec = `br_${bi}`;
+		const br_name = `br-${bi}`;
+		const members = [ bridge_wans[bi] ];
+		for (let p in bp) push(members, p);
+		un.set('network', br_sec, 'device');
+		un.set('network', br_sec, 'name', br_name);
+		un.set('network', br_sec, 'type', 'bridge');
+		un.set('network', br_sec, 'bridge_empty', '1');
+		un.set('network', br_sec, 'ipv6', '0');
+		un.set('network', br_sec, 'ports', members);
+		un.set('network', bi, 'device', br_name);
+	}
+
+	let wifi_changed = false;
+	for (let sid in wifi_ids) {
+		const w = uw.get_all('wireless', sid) ?? {};
+		const cur = `${w.network ?? 'lan'}`;
+		if (cur != wifi_target[sid]) {
+			uw.set('wireless', sid, 'network', wifi_target[sid]);
+			wifi_changed = true;
+		}
+	}
+	return { ok: true, wifi_changed, bridge_list };
 }
 
 function read_access() {
@@ -782,6 +954,7 @@ const methods = {
 					band,
 					is5,
 					primary: index(PRIMARY_APS, sid) >= 0,
+					network: `${s.network ?? 'lan'}`,
 					ssid: `${s.ssid ?? ''}`,
 					key: `${s.key ?? ''}`,
 					encryption: `${s.encryption ?? 'sae-mixed'}`,
@@ -1055,12 +1228,14 @@ const methods = {
 				return { ok: false, error: 'Invalid connection mode.' };
 
 			const bports = [], bwifi = [];
-			if (mode == 'none' && port == 'pon0') {
+			if (mode == 'none') {
 				const seen_p = {};
 				for (let p in as_list(a.bridge_ports)) {
 					const pn = lc(trim(`${p}`));
-					if (index([ 'lan1', 'lan2', 'lan3', 'lan4' ], pn) < 0)
+					if (index(LAN_PORTS, pn) < 0)
 						return { ok: false, error: 'Invalid LAN port selected for bridging.' };
+					if (pn == port)
+						return { ok: false, error: `LAN ${substr(pn, 3)} cannot bridge to itself when used as the WAN uplink.` };
 					if (!seen_p[pn]) { seen_p[pn] = true; push(bports, pn); }
 				}
 				const uw_chk = cursor(); uw_chk.load('wireless');
@@ -1068,12 +1243,10 @@ const methods = {
 				for (let sid in as_list(a.bridge_wifi)) {
 					const ws = trim(`${sid}`);
 					const wcfg = uw_chk.get_all('wireless', ws);
-					if (!wcfg || wcfg['.type'] != 'wifi-iface' || wcfg.mode != 'ap')
+					if (!wcfg || wcfg['.type'] != 'wifi-iface' || wcfg.mode != 'ap' || wcfg.network == 'abs_guest')
 						return { ok: false, error: 'Invalid Wi-Fi SSID selected for bridging.' };
 					if (!seen_w[ws]) { seen_w[ws] = true; push(bwifi, ws); }
 				}
-				if (length(bports) == 0 && length(bwifi) == 0)
-					return { ok: false, error: 'Select at least one LAN or Wi-Fi port to bridge.' };
 			}
 
 			const username = trim(`${a.username ?? ''}`);
@@ -1103,76 +1276,61 @@ const methods = {
 				if (length(dns2) && !valid_ipv4(dns2)) return { ok: false, error: 'Secondary DNS must be a valid IPv4 address.' };
 			}
 
-			let iface = trim(`${a.iface ?? ''}`);
-			if (!length(iface)) {
-				if (port == 'lan1') iface = 'wan2';
-				else if (index(service_type, 'INTERNET') >= 0) iface = 'wan';
-				else if (service_type == 'TR069') iface = 'wan_tr069';
-				else if (service_type == 'VOICE') iface = 'wan_voice';
-				else if (service_type == 'TR069_VOICE') iface = 'wan_mgmt';
-				else iface = length(vlan) ? `wan_v${vlan}` : 'wan_other';
-			}
-			if (iface != 'wan' && iface != 'wan2' && !match(iface, /^wan_[a-z0-9_]{1,12}$/))
-				return { ok: false, error: 'Invalid WAN profile identifier.' };
-
 			const device = length(vlan) ? `${port}.${vlan}` : port;
 			const u = cursor(); u.load('network');
 			const uw = cursor(); uw.load('wireless');
-			const existing = u.get_all('network', iface);
-			let wifi_changed = restore_bridge_bindings(u, uw, iface, existing);
-			if (!existing) u.set('network', iface, 'interface');
 
-			if (port == 'lan1') {
-				u.foreach('network', 'device', (d) => {
-					if (d.name == 'br-lan') {
-						const cur_p = as_list(d.ports);
-						const filtered = filter(cur_p, (p) => p != 'lan1');
-						if (length(filtered) != length(cur_p))
-							u.set('network', d['.name'], 'ports', filtered);
-					}
-				});
+			let iface = trim(`${a.iface ?? ''}`);
+			if (!length(iface)) {
+				iface = pick_wan_iface(u, port, service_type, vlan, mode);
+				if (!length(iface))
+					return { ok: false, error: 'Maximum WAN profile limit reached.' };
 			}
+			if (!valid_wan_iface(iface))
+				return { ok: false, error: 'Invalid WAN profile identifier.' };
+
+			let conflict_iface = '';
+			u.foreach('network', 'interface', (s) => {
+				const nm = s['.name'];
+				if (!nm || nm == iface || nm == 'lan' || nm == 'loopback' || nm == 'wan6' || !s.proto)
+					return;
+				const d = `${s.absnet_pon_dev ?? s.device ?? ''}`;
+				if (d == device)
+					conflict_iface = nm;
+			});
+			if (length(conflict_iface))
+				return { ok: false, error: `${device} is already used by '${conflict_iface}'. Choose a different VLAN ID or WAN port.` };
+
+			const existing = u.get_all('network', iface);
+			const prev_bports = as_list(existing?.absnet_bridge_ports);
+			const prev_bwifi = as_list(existing?.absnet_bridge_wifi);
+			if (!existing) u.set('network', iface, 'interface');
 
 			for (let k in [ 'username', 'password', 'service', 'ipaddr', 'netmask', 'gateway', 'dns', 'peerdns', 'mtu', 'ipv6', 'absnet_pbit', 'absnet_nat', 'absnet_service', 'absnet_pon_dev', 'absnet_bridge_ports', 'absnet_bridge_wifi', 'defaultroute' ])
 				u.delete('network', iface, k);
 
-			if (port == 'pon0') u.set('network', iface, 'absnet_pon_dev', device);
+			u.set('network', iface, 'absnet_pon_dev', device);
 			u.set('network', iface, 'proto', mode);
 			u.set('network', iface, 'absnet_service', service_type);
 			u.set('network', iface, 'absnet_nat', (a.nat === false || mode == 'none') ? '0' : '1');
 			if (length(pbit)) u.set('network', iface, 'absnet_pbit', pbit);
 			if (length(mtu)) u.set('network', iface, 'mtu', mtu);
-			u.set('network', iface, 'ipv6', ip_mode == 'dual' ? '1' : '0');
+			u.set('network', iface, 'ipv6', (mode == 'none' || ip_mode != 'dual') ? '0' : '1');
 
 			if (index(service_type, 'INTERNET') < 0 || mode == 'none')
 				u.set('network', iface, 'defaultroute', '0');
 
-			if (mode == 'none' && port == 'pon0') {
-				const br_name = `br-${iface}`;
-				const br_sec = `br_${iface}`;
-				const br_members = [ device ];
-				for (let p in bports) push(br_members, p);
-				u.set('network', br_sec, 'device');
-				u.set('network', br_sec, 'name', br_name);
-				u.set('network', br_sec, 'type', 'bridge');
-				u.set('network', br_sec, 'ports', br_members);
-				u.set('network', iface, 'device', br_name);
-				if (length(bports)) {
-					u.set('network', iface, 'absnet_bridge_ports', bports);
-					u.foreach('network', 'device', (d) => {
-						if (d.name == 'br-lan') {
-							const cur = as_list(d.ports);
-							u.set('network', d['.name'], 'ports', filter(cur, (x) => index(bports, x) < 0));
-						}
-					});
-				}
-				if (length(bwifi)) {
-					u.set('network', iface, 'absnet_bridge_wifi', bwifi);
-					for (let sid in bwifi) {
-						uw.set('wireless', sid, 'network', iface);
-						wifi_changed = true;
-					}
-				}
+			const port_ov = {};
+			const wifi_ov = {};
+			if (mode == 'none') {
+				for (let p in prev_bports)
+					if (index(bports, p) < 0) port_ov[p] = 'lan';
+				for (let p in bports)
+					port_ov[p] = iface;
+				for (let sid in prev_bwifi)
+					if (index(bwifi, sid) < 0) wifi_ov[sid] = 'lan';
+				for (let sid in bwifi)
+					wifi_ov[sid] = iface;
 			} else {
 				u.set('network', iface, 'device', device);
 				const dl = [];
@@ -1195,6 +1353,11 @@ const methods = {
 					u.set('network', iface, 'dns', dl);
 				}
 			}
+
+			const rb = rebuild_bridge_members(u, uw, port_ov, wifi_ov, mode == 'none');
+			if (!rb.ok)
+				return rb;
+			const wifi_changed = !!rb.wifi_changed;
 			u.commit('network');
 			if (wifi_changed) uw.commit('wireless');
 
@@ -1215,9 +1378,7 @@ const methods = {
 			});
 			if (fw_changed) fw.commit('firewall');
 
-			const cmd = `${fw_changed ? '/etc/init.d/firewall reload >/dev/null 2>&1; ' : ''}/etc/init.d/network reload >/dev/null 2>&1; /sbin/ifup ${sh_quote(iface)} >/dev/null 2>&1${wifi_changed ? '; /sbin/wifi reload >/dev/null 2>&1' : ''} &`;
-			const ph = popen(cmd, 'r');
-			if (ph) ph.close();
+			queue_net_reload({ fw_changed, ifup_list: [ iface ], wifi_changed });
 
 			return { ok: true, iface, port, device, mode, service_type };
 		}
@@ -1227,25 +1388,16 @@ const methods = {
 		args: { iface: 'string' },
 		call: function(req) {
 			const iface = trim(`${req?.args?.iface ?? ''}`);
-			if (iface != 'wan' && iface != 'wan2' && !match(iface, /^wan_[a-z0-9_]{1,12}$/))
+			if (!valid_wan_iface(iface))
 				return { ok: false, error: 'Invalid WAN profile.' };
 			const u = cursor(); u.load('network');
 			const uw = cursor(); uw.load('wireless');
 			const s = u.get_all('network', iface);
 			if (!s) return { ok: false, error: 'WAN profile not found.' };
-			const wifi_changed = restore_bridge_bindings(u, uw, iface, s);
-			if (iface == 'wan2') {
-				u.foreach('network', 'device', (d) => {
-					if (d.name == 'br-lan') {
-						const cur = as_list(d.ports);
-						if (index(cur, 'lan1') < 0) {
-							push(cur, 'lan1');
-							u.set('network', d['.name'], 'ports', cur);
-						}
-					}
-				});
-			}
 			u.delete('network', iface);
+			const rb = rebuild_bridge_members(u, uw, {}, {}, false);
+			if (!rb.ok) return rb;
+			const wifi_changed = !!rb.wifi_changed;
 			u.commit('network');
 			if (wifi_changed) uw.commit('wireless');
 
@@ -1263,10 +1415,41 @@ const methods = {
 			});
 			if (fw_changed) fw.commit('firewall');
 
-			const cmd = `/sbin/ifdown ${sh_quote(iface)} >/dev/null 2>&1; ${fw_changed ? '/etc/init.d/firewall reload >/dev/null 2>&1; ' : ''}/etc/init.d/network reload >/dev/null 2>&1${wifi_changed ? '; /sbin/wifi reload >/dev/null 2>&1' : ''} &`;
-			const ph = popen(cmd, 'r');
-			if (ph) ph.close();
+			queue_net_reload({ down_iface: iface, fw_changed, wifi_changed });
 			return { ok: true, iface };
+		}
+	},
+
+	set_port_bindings: {
+		args: { ports: {}, wifi: {} },
+		call: function(req) {
+			const a = req.args ?? {};
+			const port_ov = {};
+			if (type(a.ports) == 'object') {
+				for (let p in LAN_PORTS) {
+					if (a.ports[p] != null) {
+						const v = trim(`${a.ports[p]}`);
+						port_ov[p] = length(v) ? v : 'lan';
+					}
+				}
+			}
+			const wifi_ov = {};
+			if (type(a.wifi) == 'object') {
+				for (let sid in keys(a.wifi)) {
+					if (!match(sid, /^[A-Za-z0-9_]+$/))
+						return { ok: false, error: 'Invalid Wi-Fi SSID identifier.' };
+					const v = trim(`${a.wifi[sid]}`);
+					wifi_ov[sid] = length(v) ? v : 'lan';
+				}
+			}
+			const u = cursor(); u.load('network');
+			const uw = cursor(); uw.load('wireless');
+			const rb = rebuild_bridge_members(u, uw, port_ov, wifi_ov, true);
+			if (!rb.ok) return rb;
+			u.commit('network');
+			if (rb.wifi_changed) uw.commit('wireless');
+			queue_net_reload({ ifup_list: rb.bridge_list ?? [], wifi_changed: !!rb.wifi_changed });
+			return { ok: true, wifi_changed: !!rb.wifi_changed, bridges: rb.bridge_list ?? [] };
 		}
 	},
 
@@ -1442,8 +1625,10 @@ const methods = {
 				return { ok: false, error: 'Wi-Fi network not found.' };
 			u.delete('wireless', sid);
 			u.commit('wireless');
-			const ph = popen('/sbin/wifi reload >/dev/null 2>&1 &', 'r');
-			if (ph) ph.close();
+			const un = cursor(); un.load('network');
+			const rb = rebuild_bridge_members(un, u, {}, {}, false);
+			if (rb.ok) un.commit('network');
+			queue_net_reload({ wifi_changed: true, ifup_list: rb?.bridge_list ?? [] });
 			return { ok: true, sid };
 		}
 	},

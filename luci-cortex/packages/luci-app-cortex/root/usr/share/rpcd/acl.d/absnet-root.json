@@ -11,6 +11,7 @@
 				"absnet.root": [
 					"set_internet",
 					"del_internet",
+					"set_port_bindings",
 					"set_wifi",
 					"add_wifi",
 					"del_wifi",

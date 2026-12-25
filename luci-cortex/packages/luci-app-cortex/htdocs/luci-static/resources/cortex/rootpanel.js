@@ -19,6 +19,7 @@ const callAll = rpc.declare({ object: 'absnet.root', method: 'get_all', expect: 
 const callSlot = rpc.declare({ object: 'g2425g.slot', method: 'status', expect: { '': {} } });
 const callSetInet = rpc.declare({ object: 'absnet.root', method: 'set_internet', params: [ 'iface', 'port', 'service_type', 'vlan', 'pbit', 'mtu', 'nat', 'ip_mode', 'mode', 'username', 'password', 'service', 'ipaddr', 'netmask', 'gateway', 'dns1', 'dns2', 'bridge_ports', 'bridge_wifi' ], expect: { '': {} } });
 const callDelInet = rpc.declare({ object: 'absnet.root', method: 'del_internet', params: [ 'iface' ], expect: { '': {} } });
+const callSetPortBindings = rpc.declare({ object: 'absnet.root', method: 'set_port_bindings', params: [ 'ports', 'wifi' ], expect: { '': {} } });
 const callSetWifi = rpc.declare({ object: 'absnet.root', method: 'set_wifi', params: [ 'sid', 'ssid', 'key', 'encryption', 'hidden', 'enabled', 'isolate', 'wmm', 'maxassoc', 'channel', 'htmode', 'txpower' ], expect: { '': {} } });
 const callAddWifi = rpc.declare({ object: 'absnet.root', method: 'add_wifi', params: [ 'device', 'ssid', 'key', 'encryption', 'hidden', 'isolate', 'maxassoc' ], expect: { '': {} } });
 const callDelWifi = rpc.declare({ object: 'absnet.root', method: 'del_wifi', params: [ 'sid' ], expect: { '': {} } });
@@ -2102,10 +2103,135 @@ return baseclass.extend({
 		return this.drawNetWifi();
 	},
 
+	renderPortMatrixCard() {
+		const rows = this.d.wan_rows || [];
+		const bridges = rows.filter((r) => r.mode == 'none');
+		const uplinkByPort = {};
+		rows.forEach((r) => {
+			if (r.port && r.port.indexOf('lan') === 0)
+				uplinkByPort[r.port] = r.iface;
+		});
+
+		const ports = (this.d.ports && this.d.ports.length) ? this.d.ports
+			: [ 'lan1', 'lan2', 'lan3', 'lan4' ].map((p) => ({ name: p, label: `LAN ${p.slice(3)}`, up: false, speed: '' }));
+		const wifiList = this.d.wifi || [];
+
+		const portOwner = (pname) => {
+			for (let i = 0; i < bridges.length; i++) {
+				if ((bridges[i].bridge_ports || []).indexOf(pname) >= 0)
+					return bridges[i].iface;
+			}
+			return 'lan';
+		};
+		const wifiOwner = (w) => {
+			const net = w.network || 'lan';
+			return bridges.some((b) => b.iface == net) ? net : 'lan';
+		};
+
+		const makeRoleSelect = (curVal) => E('select', { 'class': 'cbi-input-select', 'style': 'min-width:210px', 'disabled': bridges.length ? null : '' }, [
+			E('option', { 'value': 'lan', 'selected': curVal == 'lan' ? '' : null }, [ _('Router Mode (NAT · br-lan)') ])
+		].concat(bridges.map((b) => E('option', {
+			'value': b.iface,
+			'selected': curVal == b.iface ? '' : null
+		}, [ _('Bridge Mode · %s (%s)').format(b.label || b.iface, b.iface) ]))));
+
+		const portRefs = [];
+		const wifiRefs = [];
+
+		const trs = ports.map((p) => {
+			const upIface = uplinkByPort[p.name] || '';
+			const cur = portOwner(p.name);
+			const sel = upIface ? null : makeRoleSelect(cur);
+			if (sel) portRefs.push({ name: p.name, sel });
+			return E('tr', {}, [
+				E('td', {}, [
+					E('strong', {}, [ p.label || `LAN ${p.name.slice(3)}` ]),
+					' ',
+					E('span', { 'class': `abc-badge ${p.up ? 'strong' : ''}` }, [ p.up ? (p.speed || _('UP')) : _('Unplugged') ])
+				]),
+				E('td', {}, [
+					upIface
+						? E('span', { 'class': 'abc-badge blocked' }, [ _('WAN Uplink · %s').format(upIface) ])
+						: E('span', { 'class': `abc-badge ${cur == 'lan' ? 'strong' : 'fair'}` }, [ cur == 'lan' ? _('Router Mode') : _('Bridge · %s').format(cur) ])
+				]),
+				E('td', {}, [
+					upIface ? E('small', { 'class': 'abc-card-sub' }, [ _('Assigned as WAN port') ]) : sel
+				])
+			]);
+		}).concat(wifiList.map((w) => {
+			const cur = wifiOwner(w);
+			const sel = makeRoleSelect(cur);
+			wifiRefs.push({ sid: w.sid, sel });
+			return E('tr', {}, [
+				E('td', {}, [
+					E('strong', {}, [ `${w.band} · ${w.ssid || w.sid}` ]),
+					' ',
+					E('span', { 'class': `abc-badge ${w.enabled ? 'strong' : 'blocked'}` }, [ w.enabled ? _('ON') : _('OFF') ])
+				]),
+				E('td', {}, [
+					E('span', { 'class': `abc-badge ${cur == 'lan' ? 'strong' : 'fair'}` }, [ cur == 'lan' ? _('Router Mode') : _('Bridge · %s').format(cur) ])
+				]),
+				E('td', {}, [ sel ])
+			]);
+		}));
+
+		const msg = E('span', { 'class': 'abc-msg' });
+		const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'disabled': bridges.length ? null : '', 'click': () => {
+			saveBtn.disabled = true; msg.textContent = '';
+			const pMap = {};
+			portRefs.forEach((x) => { pMap[x.name] = x.sel.value; });
+			const wMap = {};
+			wifiRefs.forEach((x) => { wMap[x.sid] = x.sel.value; });
+			callSetPortBindings(pMap, wMap).then((r) => {
+				saveBtn.disabled = false;
+				if (!r?.ok) { msg.className = 'abc-msg bad'; msg.textContent = r?.error || _('Could not update bindings.'); return this.toast(msg.textContent, false); }
+				this.toast(_('Port & Wi-Fi Router/Bridge roles applied.'), true);
+				window.setTimeout(() => this.refreshAll(), 1800);
+			}).catch((e) => { saveBtn.disabled = false; this.toast(e.message, false); });
+		} }, [ ic('check'), _('Save Port & Wi-Fi Roles') ]);
+
+		return E('div', { 'class': 'abc-card' }, [
+			E('div', { 'class': 'abc-card-h abc-dev-h' }, [
+				E('div', { 'class': 'abc-card-t' }, [
+					ic('sliders'),
+					E('div', {}, [
+						E('strong', {}, [ _('Port & Wi-Fi Mode Assignment (Router vs Bridge)') ]),
+						E('small', { 'class': 'abc-card-sub' }, [ _('Run any LAN port or Wi-Fi SSID in Router Mode (NAT) or Bridged to a Bridge WAN simultaneously.') ])
+					])
+				]),
+				E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap' }, [
+					!bridges.length ? E('button', { 'type': 'button', 'class': 'abs-pill-btn primary', 'click': () => {
+						this.wanEdit = 'new';
+						this.wanNewMode = 'none';
+						if (this.simple) this.go('internet');
+						else if (this.tab == 'network' && this.sub == 'wan') this.drawNetWan();
+						else this.go('network', 'wan');
+					} }, [ ic('plus'), _('Create Bridge WAN') ]) : '',
+					E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => this.go(this.simple ? 'wifi' : 'network', 'wifi') }, [ ic('wifi'), _('Manage / Add Wi-Fi SSIDs') ])
+				])
+			]),
+			!bridges.length ? E('p', { 'class': 'abc-note', 'style': 'margin:0 0 10px' }, [
+				_('No Bridge Mode WAN profile exists yet. Click "+ Create Bridge WAN" (your existing Router Mode internet stays safe), then switch any LAN port or Wi-Fi SSID to Bridge Mode here.')
+			]) : E('p', { 'class': 'abc-note', 'style': 'margin:0 0 10px' }, [
+				_('Need both Router Wi-Fi and Bridge Wi-Fi on the same band? Add an extra SSID in Wi-Fi Settings, then assign each SSID independently below.')
+			]),
+			E('div', { 'class': 'abc-table-wrap' }, [
+				E('table', { 'class': 'abc-table' }, [
+					E('thead', {}, [ E('tr', {}, [ E('th', {}, [ _('Port / Wi-Fi SSID') ]), E('th', {}, [ _('Current Mode') ]), E('th', {}, [ _('Assigned Network') ]) ]) ]),
+					E('tbody', {}, trs)
+				])
+			]),
+			E('div', { 'class': 'abc-actions' }, [ msg, saveBtn ])
+		]);
+	},
+
 	drawNetWan() {
 		const rows = this.d.wan_rows || [];
-		const cur = this.wanEdit === 'new' ? { iface: '', port: 'pon0', service_type: 'INTERNET', vlan: '', pbit: '', mtu: '', nat: true, ip_mode: 'ipv4', mode: 'pppoe', bridge_ports: [], bridge_wifi: [] }
-			: (rows.find((r) => r.iface == this.wanEdit) || rows.find((r) => r.iface == 'wan') || rows[0] || { iface: 'wan', port: 'pon0', service_type: 'INTERNET', vlan: '', pbit: '', mtu: '', nat: true, ip_mode: 'ipv4', mode: 'pppoe', bridge_ports: [], bridge_wifi: [] });
+		const isNew = (this.wanEdit === 'new');
+		const defNewMode = this.wanNewMode || 'pppoe';
+		const cur = isNew ? { iface: '', port: 'pon0', service_type: 'INTERNET', vlan: '', pbit: '', mtu: '', nat: true, ip_mode: 'ipv4', mode: defNewMode, bridge_ports: [], bridge_wifi: [] }
+			: (rows.find((r) => r.iface == this.wanEdit) || rows.find((r) => r.iface == 'wan') || rows[0] || { iface: '', port: 'pon0', service_type: 'INTERNET', vlan: '', pbit: '', mtu: '', nat: true, ip_mode: 'ipv4', mode: defNewMode, bridge_ports: [], bridge_wifi: [] });
+		const editingExisting = !isNew && !!cur.iface && rows.some((r) => r.iface == cur.iface);
 
 		const selPort = E('select', { 'class': 'cbi-input-select' }, [
 			E('option', { 'value': 'pon0', 'selected': (cur.port || 'pon0') == 'pon0' ? '' : null }, [ 'PON Fibre (pon0)' ]),
@@ -2116,7 +2242,7 @@ return baseclass.extend({
 			E('option', { 'value': 'pppoe', 'selected': cur.mode == 'pppoe' ? '' : null }, [ _('PPPoE (Username & Password)') ]),
 			E('option', { 'value': 'dhcp', 'selected': cur.mode == 'dhcp' ? '' : null }, [ _('Dynamic / IPoE (DHCP)') ]),
 			E('option', { 'value': 'static', 'selected': cur.mode == 'static' ? '' : null }, [ _('Static IP') ]),
-			E('option', { 'value': 'none', 'selected': cur.mode == 'none' ? '' : null }, [ _('Bridge Mode') ])
+			E('option', { 'value': 'none', 'selected': cur.mode == 'none' ? '' : null }, [ _('Bridge Mode (Layer-2)') ])
 		]);
 		const inVlan = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '1', 'max': '4094', 'placeholder': _('Optional (e.g. 4002)'), 'value': cur.vlan || '' });
 		const inPbit = E('input', { 'type': 'number', 'class': 'cbi-input-text', 'min': '0', 'max': '7', 'placeholder': '0–7', 'value': cur.pbit || '' });
@@ -2168,21 +2294,41 @@ return baseclass.extend({
 			E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Secondary DNS') ]), inDns2 ])
 		]);
 		const bridgeBox = E('div', { 'class': 'abc-bridge-box' }, [
-			E('strong', { 'style': 'display:block;font-size:13px;margin-bottom:8px' }, [ _('Port Binding (Bridge Mode)') ]),
+			E('strong', { 'style': 'display:block;font-size:13px;margin-bottom:4px' }, [ _('LAN & Wi-Fi Ports to Bridge Here') ]),
+			E('small', { 'class': 'abc-card-sub', 'style': 'display:block;margin-bottom:8px' }, [ _('Checked ports move into this Bridge; unchecked ports stay in Router Mode (or you can adjust all ports in the Role Matrix below).') ]),
 			E('div', { 'class': 'abc-bport-grid' }, bpChks.map((x) => x.el)),
 			bwChks.length ? E('div', { 'style': 'margin-top:10px' }, [
-				E('small', { 'class': 'abc-card-sub', 'style': 'margin-bottom:6px' }, [ _('Optional Wi-Fi SSIDs') ]),
+				E('small', { 'class': 'abc-card-sub', 'style': 'margin-bottom:6px' }, [ _('Wi-Fi SSIDs') ]),
 				E('div', { 'class': 'abc-bport-grid' }, bwChks.map((x) => x.el))
 			]) : ''
 		]);
 
+		let createAsNew = false;
+		const headTitle = E('strong', {}, [ isNew ? _('New WAN Connection (Kept Separate from Existing)') : _('WAN Connection · %s (%s)').format(cur.label || cur.iface, cur.iface) ]);
+		const warnNewBtn = E('button', { 'type': 'button', 'class': 'abs-pill-btn primary nk-sm-btn', 'click': () => {
+			createAsNew = true;
+			inVlan.value = (inVlan.value == (cur.vlan || '') && cur.vlan) ? '' : inVlan.value;
+			headTitle.textContent = _('New Bridge Connection (Existing %s Kept Active)').format(cur.iface);
+			warnBox.hidden = true;
+		} }, [ ic('plus'), _('Add as New Bridge Instead (Keep %s)').format(cur.iface) ]);
+		const warnBox = E('div', { 'class': 'abc-bridge-box', 'style': 'margin-bottom:10px;border-color:rgba(245,158,11,0.45)', 'hidden': '' }, [
+			E('strong', { 'style': 'display:block;font-size:13px;margin-bottom:4px' }, [ _('Editing existing Router Mode profile: %s').format(cur.iface) ]),
+			E('p', { 'class': 'abc-note', 'style': 'margin:0 0 8px' }, [ _('Saving now will replace %s with Bridge Mode. Want to keep %s running in Router Mode and ADD Bridge Mode separately?').format(cur.iface, cur.iface) ]),
+			warnNewBtn
+		]);
+
 		const syncMode = () => {
 			const m = selMode.value;
-			const isPon = selPort.value == 'pon0';
 			pppBox.hidden = (m != 'pppoe');
 			staticBox.hidden = (m != 'static');
 			dnsBox.hidden = !(m == 'static' || m == 'dhcp');
-			bridgeBox.hidden = !(m == 'none' && isPon);
+			bridgeBox.hidden = (m != 'none');
+			bpChks.forEach((x) => {
+				const sameUplink = (x.p == selPort.value);
+				x.chk.disabled = sameUplink;
+				if (sameUplink) x.chk.checked = false;
+			});
+			warnBox.hidden = !(editingExisting && !createAsNew && cur.mode != 'none' && m == 'none');
 		};
 		selMode.addEventListener('change', syncMode);
 		selPort.addEventListener('change', syncMode);
@@ -2191,13 +2337,15 @@ return baseclass.extend({
 		const msg = E('span', { 'class': 'abc-msg' });
 		const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => {
 			saveBtn.disabled = true; msg.textContent = '';
-			const bports = bpChks.filter((x) => x.chk.checked).map((x) => x.p);
+			const bports = bpChks.filter((x) => x.chk.checked && !x.chk.disabled).map((x) => x.p);
 			const bwifi = bwChks.filter((x) => x.chk.checked).map((x) => x.sid);
-			callSetInet(this.wanEdit === 'new' ? '' : (cur.iface || ''), selPort.value, selSvc.value, inVlan.value, inPbit.value, inMtu.value, chkNat.checked, selIpMode.value, selMode.value, inUser.value, inPass.value, inSvc.value, inIp.value, inMask.value, inGw.value, inDns1.value, inDns2.value, bports, bwifi).then((r) => {
+			const targetIface = (isNew || createAsNew) ? '' : (cur.iface || '');
+			callSetInet(targetIface, selPort.value, selSvc.value, inVlan.value, inPbit.value, inMtu.value, chkNat.checked, selIpMode.value, selMode.value, inUser.value, inPass.value, inSvc.value, inIp.value, inMask.value, inGw.value, inDns1.value, inDns2.value, bports, bwifi).then((r) => {
 				saveBtn.disabled = false;
 				if (!r?.ok) { msg.className = 'abc-msg bad'; msg.textContent = r?.error || _('Save failed.'); return this.toast(msg.textContent, false); }
+				this.wanNewMode = '';
 				this.wanEdit = r.iface;
-				this.toast(_('Saved %s (%s).').format(r.device, r.mode.toUpperCase()), true);
+				this.toast(_('Saved %s on %s (%s).').format(r.iface, r.device, r.mode == 'none' ? 'BRIDGE' : r.mode.toUpperCase()), true);
 				window.setTimeout(() => this.refreshAll(), 2200);
 			}).catch((e) => { saveBtn.disabled = false; this.toast(e.message, false); });
 		} }, [ ic('check'), _('Save WAN Profile') ]);
@@ -2205,9 +2353,16 @@ return baseclass.extend({
 		dom.content(this.body, [
 			E('div', { 'class': 'abc-card' }, [
 				E('div', { 'class': 'abc-card-h abc-dev-h' }, [
-					E('div', { 'class': 'abc-card-t' }, [ ic('globe'), E('strong', {}, [ this.wanEdit === 'new' ? _('New WAN Connection') : _('WAN Connection · %s').format(cur.label || cur.iface || 'PON') ]) ]),
-					E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => { this.wanEdit = 'new'; this.drawNetWan(); } }, [ ic('plus'), _('New WAN Profile') ])
+					E('div', { 'class': 'abc-card-t' }, [ ic('globe'), headTitle ]),
+					E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap' }, [
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn primary', 'click': () => { this.wanEdit = 'new'; this.wanNewMode = 'none'; this.drawNetWan(); } }, [ ic('plus'), _('New Bridge WAN') ]),
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn', 'click': () => { this.wanEdit = 'new'; this.wanNewMode = ''; this.drawNetWan(); } }, [ ic('plus'), _('New WAN Profile') ])
+					])
 				]),
+				isNew ? E('p', { 'class': 'abc-note', 'style': 'margin:0 0 10px' }, [
+					_('Adding a new profile creates a separate interface without modifying your existing WAN connections. Set a distinct VLAN ID or WAN port.')
+				]) : '',
+				warnBox,
 				E('div', { 'class': 'abc-row2' }, [
 					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('WAN Port') ]), selPort ]),
 					E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Service Type') ]), selSvc ])
@@ -2234,18 +2389,18 @@ return baseclass.extend({
 				E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('list'), E('strong', {}, [ _('Configured WAN Connections') ]) ]) ]),
 				rows.length ? E('div', { 'class': 'abc-table-wrap' }, [
 					E('table', { 'class': 'abc-table' }, [
-						E('thead', {}, [ E('tr', {}, [ E('th', {}, [ _('Port / VLAN') ]), E('th', {}, [ _('Service') ]), E('th', {}, [ _('Mode') ]), E('th', {}, [ _('Status') ]), E('th', {}, [ _('IP') ]), E('th', {}, [ '' ]) ]) ]),
+						E('thead', {}, [ E('tr', {}, [ E('th', {}, [ _('Profile / Port') ]), E('th', {}, [ _('Service') ]), E('th', {}, [ _('Mode') ]), E('th', {}, [ _('Status') ]), E('th', {}, [ _('IP') ]), E('th', {}, [ '' ]) ]) ]),
 						E('tbody', {}, rows.map((r) => E('tr', {}, [
-							E('td', {}, [ E('strong', {}, [ r.label ]) ]),
+							E('td', {}, [ E('strong', {}, [ r.label ]), E('small', { 'class': 'abc-card-sub' }, [ r.iface ]) ]),
 							E('td', {}, [ r.service_type ]),
-							E('td', {}, [ r.mode == 'none' ? _('Bridge') : r.mode.toUpperCase() ]),
-							E('td', {}, [ E('span', { 'class': `abc-badge ${r.up ? 'strong' : 'blocked'}` }, [ r.up ? _('UP') : _('DOWN') ]), r.reason ? E('small', { 'class': 'abc-card-sub' }, [ r.reason ]) : '' ]),
+							E('td', {}, [ r.mode == 'none' ? _('Bridge Mode') : r.mode.toUpperCase() ]),
+							E('td', {}, [ E('span', { 'class': `abc-badge ${r.mode == 'none' ? 'fair' : (r.up ? 'strong' : 'blocked')}` }, [ r.mode == 'none' ? _('BRIDGE') : (r.up ? _('UP') : _('DOWN')) ]), r.reason ? E('small', { 'class': 'abc-card-sub' }, [ r.reason ]) : '' ]),
 							E('td', {}, [ r.ip || '-' ]),
 							E('td', { 'class': 'abc-tr-act' }, [
-								E('button', { 'type': 'button', 'class': 'abs-pill-btn nk-sm-btn', 'click': () => { this.wanEdit = r.iface; this.drawNetWan(); } }, [ ic('pencil'), _('Edit') ]),
+								E('button', { 'type': 'button', 'class': 'abs-pill-btn nk-sm-btn', 'click': () => { this.wanEdit = r.iface; this.wanNewMode = ''; this.drawNetWan(); } }, [ ic('pencil'), (cur.iface == r.iface && !isNew) ? _('Editing') : _('Edit') ]),
 								' ',
 								E('button', { 'type': 'button', 'class': 'btn cbi-button-negative abc-act-btn', 'click': () => {
-									if (!window.confirm(_('Delete WAN profile %s?').format(r.label))) return;
+									if (!window.confirm(_('Delete WAN profile %s (%s)?').format(r.label, r.iface))) return;
 									callDelInet(r.iface).then((res) => {
 										if (!res?.ok) return this.toast(res?.error || _('Delete failed.'), false);
 										if (this.wanEdit == r.iface) this.wanEdit = null;
@@ -2257,7 +2412,8 @@ return baseclass.extend({
 						])))
 					])
 				]) : E('div', { 'class': 'abc-empty' }, [ ic('globe'), E('strong', {}, [ _('No WAN profiles configured yet') ]) ])
-			])
+			]),
+			this.renderPortMatrixCard()
 		]);
 	},
 
@@ -2294,7 +2450,10 @@ return baseclass.extend({
 						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Primary DNS') ]), inDns1 ]),
 						E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Secondary DNS') ]), inDns2 ])
 					]),
-					E('p', { 'class': 'abc-note' }, [ _('Bridged ports: %s').format((l.bridge_ports || []).join(', ') || 'none') ])
+					E('p', { 'class': 'abc-note' }, [ _('Router Mode (br-lan) ports: %s').format((l.bridge_ports || []).map((p) => `LAN ${p.slice(3)}`).join(', ') || 'none') ]),
+					E('div', { 'class': 'abc-actions', 'style': 'justify-content:flex-start;margin-top:6px' }, [
+						E('button', { 'type': 'button', 'class': 'abs-pill-btn nk-sm-btn', 'click': () => this.simple ? this.go('internet') : this.go('network', 'wan') }, [ ic('sliders'), _('Assign Ports / Wi-Fi (Router vs Bridge)') ])
+					])
 				]),
 				E('div', { 'class': 'abc-card' }, [
 					E('div', { 'class': 'abc-card-h' }, [
