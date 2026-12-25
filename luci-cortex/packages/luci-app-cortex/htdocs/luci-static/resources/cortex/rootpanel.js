@@ -2177,6 +2177,19 @@ return baseclass.extend({
 
 		const msg = E('span', { 'class': 'abc-msg' });
 		const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'disabled': bridges.length ? null : '', 'click': () => {
+			const movedUp = portRefs.filter((x) => {
+				const po = ports.find((k) => k.name == x.name);
+				return po && po.up && portOwner(x.name) == 'lan' && x.sel.value != 'lan';
+			});
+			const stayingUpLan = portRefs.filter((x) => {
+				const po = ports.find((k) => k.name == x.name);
+				return po && po.up && x.sel.value == 'lan';
+			});
+			if (movedUp.length && !stayingUpLan.length) {
+				const lbls = movedUp.map((x) => `LAN ${x.name.slice(3)}`).join(', ');
+				if (!window.confirm(_('%s currently has a plugged-in cable. Moving it to Bridge Mode removes 192.168.1.254 router access from %s — use another Router-Mode LAN port or Wi-Fi to access the router. Continue?').format(lbls, lbls)))
+					return;
+			}
 			saveBtn.disabled = true; msg.textContent = '';
 			const pMap = {};
 			portRefs.forEach((x) => { pMap[x.name] = x.sel.value; });
@@ -2264,15 +2277,37 @@ return baseclass.extend({
 		const inDns1 = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': cur.dns1 || '' });
 		const inDns2 = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': cur.dns2 || '' });
 
+		const portByName = {};
+		(this.d.ports || []).forEach((p) => { portByName[p.name] = p; });
+		const portBridgeOwner = {};
+		const wifiBridgeOwner = {};
+		rows.forEach((r) => {
+			if (r.mode == 'none') {
+				(r.bridge_ports || []).forEach((p) => { portBridgeOwner[p] = r.iface; });
+				(r.bridge_wifi || []).forEach((w) => { wifiBridgeOwner[w] = r.iface; });
+			}
+		});
+
 		const bpSet = {}; (cur.bridge_ports || []).forEach((p) => { bpSet[p] = true; });
 		const bwSet = {}; (cur.bridge_wifi || []).forEach((w) => { bwSet[w] = true; });
 		const bpChks = [ 'lan1', 'lan2', 'lan3', 'lan4' ].map((p) => {
+			const pi = portByName[p] || {};
+			const brOwn = portBridgeOwner[p] || '';
 			const chk = E('input', { 'type': 'checkbox', 'checked': bpSet[p] ? '' : null });
-			return { p, chk, el: E('label', { 'class': 'abc-bport' }, [ chk, `LAN ${p.slice(3)}` ]) };
+			const tagEl = E('small', { 'class': 'abc-card-sub', 'style': 'display:inline;margin-left:4px' }, []);
+			return {
+				p, chk, up: !!pi.up, brOwn, tagEl,
+				el: E('label', { 'class': 'abc-bport' }, [ chk, `LAN ${p.slice(3)}`, pi.up ? ' (Connected)' : '', tagEl ])
+			};
 		});
 		const bwChks = (this.d.wifi || []).map((w) => {
+			const brOwn = wifiBridgeOwner[w.sid] || '';
 			const chk = E('input', { 'type': 'checkbox', 'checked': bwSet[w.sid] ? '' : null });
-			return { sid: w.sid, chk, el: E('label', { 'class': 'abc-bport' }, [ chk, `${w.band} (${w.ssid})` ]) };
+			const tagEl = E('small', { 'class': 'abc-card-sub', 'style': 'display:inline;margin-left:4px' }, []);
+			return {
+				sid: w.sid, chk, brOwn, tagEl,
+				el: E('label', { 'class': 'abc-bport' }, [ chk, `${w.band} (${w.ssid})`, tagEl ])
+			};
 		});
 
 		const pppBox = E('div', {}, [
@@ -2293,14 +2328,18 @@ return baseclass.extend({
 			E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Primary DNS') ]), inDns1 ]),
 			E('div', { 'class': 'abc-field' }, [ E('label', {}, [ _('Secondary DNS') ]), inDns2 ])
 		]);
+		const bridgeTitle = E('strong', { 'style': 'display:block;font-size:13px;margin-bottom:4px' }, [ _('LAN & Wi-Fi Ports for this Profile') ]);
+		const bridgeSub = E('small', { 'class': 'abc-card-sub', 'style': 'display:block;margin-bottom:8px' }, []);
+		const bridgeAccessTip = E('p', { 'class': 'abc-note', 'style': 'margin:8px 0 0' }, []);
 		const bridgeBox = E('div', { 'class': 'abc-bridge-box' }, [
-			E('strong', { 'style': 'display:block;font-size:13px;margin-bottom:4px' }, [ _('LAN & Wi-Fi Ports to Bridge Here') ]),
-			E('small', { 'class': 'abc-card-sub', 'style': 'display:block;margin-bottom:8px' }, [ _('Checked ports move into this Bridge; unchecked ports stay in Router Mode (or you can adjust all ports in the Role Matrix below).') ]),
+			bridgeTitle,
+			bridgeSub,
 			E('div', { 'class': 'abc-bport-grid' }, bpChks.map((x) => x.el)),
 			bwChks.length ? E('div', { 'style': 'margin-top:10px' }, [
 				E('small', { 'class': 'abc-card-sub', 'style': 'margin-bottom:6px' }, [ _('Wi-Fi SSIDs') ]),
 				E('div', { 'class': 'abc-bport-grid' }, bwChks.map((x) => x.el))
-			]) : ''
+			]) : '',
+			bridgeAccessTip
 		]);
 
 		let createAsNew = false;
@@ -2317,28 +2356,80 @@ return baseclass.extend({
 			warnNewBtn
 		]);
 
+		let prevSelMode = cur.mode || defNewMode;
 		const syncMode = () => {
 			const m = selMode.value;
+			if (prevSelMode == 'none' && m != 'none')
+				chkNat.checked = true;
+			prevSelMode = m;
 			pppBox.hidden = (m != 'pppoe');
 			staticBox.hidden = (m != 'static');
 			dnsBox.hidden = !(m == 'static' || m == 'dhcp');
-			bridgeBox.hidden = (m != 'none');
+			bridgeBox.hidden = false;
+			if (m == 'none') {
+				bridgeTitle.textContent = _('LAN & Wi-Fi Ports to Run in This Bridge Profile');
+				bridgeSub.textContent = _('Checked ports/Wi-Fi are bridged transparently to this WAN VLAN/port. Leave your management port unchecked to keep 192.168.1.254 access.');
+				bridgeAccessTip.textContent = _('Important: A Bridge Mode port connects straight through to the ISP/OLT and does NOT serve 192.168.1.254. Access router UI from another Router-Mode LAN port or Wi-Fi.');
+			} else {
+				bridgeTitle.textContent = _('LAN & Wi-Fi Ports Running in Router Mode (NAT · 192.168.1.254)');
+				bridgeSub.textContent = _('Router-Mode ports share br-lan NAT routing; check any bridged port here to bring it back to Router Mode.');
+				bridgeAccessTip.textContent = _('To isolate specific ports/Wi-Fi directly to a Bridge WAN, select Bridge Mode above or use the Role Matrix below.');
+			}
 			bpChks.forEach((x) => {
 				const sameUplink = (x.p == selPort.value);
-				x.chk.disabled = sameUplink;
-				if (sameUplink) x.chk.checked = false;
+				const otherBr = (x.brOwn && x.brOwn != cur.iface) ? x.brOwn : '';
+				if (sameUplink) {
+					x.chk.disabled = true;
+					x.chk.checked = false;
+					x.tagEl.textContent = _(' (WAN Uplink)');
+				} else if (m == 'none') {
+					x.chk.disabled = false;
+					x.tagEl.textContent = otherBr ? _(' [in %s]').format(otherBr) : '';
+				} else {
+					const onLan = !x.brOwn;
+					x.chk.checked = onLan;
+					x.chk.disabled = onLan;
+					x.tagEl.textContent = x.brOwn ? _(' [Bridged: %s — check to restore Router Mode]').format(x.brOwn) : _(' [Router Mode]');
+				}
+			});
+			bwChks.forEach((x) => {
+				const otherBr = (x.brOwn && x.brOwn != cur.iface) ? x.brOwn : '';
+				if (m == 'none') {
+					x.chk.disabled = false;
+					x.tagEl.textContent = otherBr ? _(' [in %s]').format(otherBr) : '';
+				} else {
+					const onLan = !x.brOwn;
+					x.chk.checked = onLan;
+					x.chk.disabled = onLan;
+					x.tagEl.textContent = x.brOwn ? _(' [Bridged: %s — check to restore Router Mode]').format(x.brOwn) : _(' [Router Mode]');
+				}
 			});
 			warnBox.hidden = !(editingExisting && !createAsNew && cur.mode != 'none' && m == 'none');
 		};
-		selMode.addEventListener('change', syncMode);
+		selMode.addEventListener('change', () => {
+			if (selMode.value == 'none') {
+				bpChks.forEach((x) => { x.chk.checked = !!bpSet[x.p]; });
+				bwChks.forEach((x) => { x.chk.checked = !!bwSet[x.sid]; });
+			}
+			syncMode();
+		});
 		selPort.addEventListener('change', syncMode);
 		syncMode();
 
 		const msg = E('span', { 'class': 'abc-msg' });
 		const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => {
-			saveBtn.disabled = true; msg.textContent = '';
 			const bports = bpChks.filter((x) => x.chk.checked && !x.chk.disabled).map((x) => x.p);
-			const bwifi = bwChks.filter((x) => x.chk.checked).map((x) => x.sid);
+			const bwifi = bwChks.filter((x) => x.chk.checked && !x.chk.disabled).map((x) => x.sid);
+			if (selMode.value == 'none') {
+				const movingUp = bpChks.filter((x) => x.up && bports.indexOf(x.p) >= 0);
+				const stayingUpLan = bpChks.filter((x) => x.up && x.p != selPort.value && bports.indexOf(x.p) < 0 && (!x.brOwn || x.brOwn == cur.iface));
+				if (movingUp.length && !stayingUpLan.length) {
+					const lbls = movingUp.map((x) => `LAN ${x.p.slice(3)}`).join(', ');
+					if (!window.confirm(_('%s currently has a plugged-in cable! Bridging %s disconnects router web access (192.168.1.254) on that port (you will need another Router-Mode LAN port or Wi-Fi). Continue?').format(lbls, lbls)))
+						return;
+				}
+			}
+			saveBtn.disabled = true; msg.textContent = '';
 			const targetIface = (isNew || createAsNew) ? '' : (cur.iface || '');
 			callSetInet(targetIface, selPort.value, selSvc.value, inVlan.value, inPbit.value, inMtu.value, chkNat.checked, selIpMode.value, selMode.value, inUser.value, inPass.value, inSvc.value, inIp.value, inMask.value, inGw.value, inDns1.value, inDns2.value, bports, bwifi).then((r) => {
 				saveBtn.disabled = false;

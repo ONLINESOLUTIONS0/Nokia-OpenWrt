@@ -637,8 +637,6 @@ function queue_net_reload(opt) {
 	if (opt?.down_iface) push(parts, `/sbin/ifdown ${sh_quote(opt.down_iface)} >/dev/null 2>&1`);
 	if (opt?.fw_changed) push(parts, '/etc/init.d/firewall reload >/dev/null 2>&1');
 	push(parts, '/etc/init.d/network reload >/dev/null 2>&1');
-	for (let bi in (opt?.ifup_list ?? []))
-		push(parts, `/sbin/ifup ${sh_quote(bi)} >/dev/null 2>&1`);
 	if (opt?.wifi_changed) {
 		push(parts, 'sleep 1');
 		push(parts, '/sbin/wifi reload >/dev/null 2>&1');
@@ -1228,25 +1226,23 @@ const methods = {
 				return { ok: false, error: 'Invalid connection mode.' };
 
 			const bports = [], bwifi = [];
-			if (mode == 'none') {
-				const seen_p = {};
-				for (let p in as_list(a.bridge_ports)) {
-					const pn = lc(trim(`${p}`));
-					if (index(LAN_PORTS, pn) < 0)
-						return { ok: false, error: 'Invalid LAN port selected for bridging.' };
-					if (pn == port)
-						return { ok: false, error: `LAN ${substr(pn, 3)} cannot bridge to itself when used as the WAN uplink.` };
-					if (!seen_p[pn]) { seen_p[pn] = true; push(bports, pn); }
-				}
-				const uw_chk = cursor(); uw_chk.load('wireless');
-				const seen_w = {};
-				for (let sid in as_list(a.bridge_wifi)) {
-					const ws = trim(`${sid}`);
-					const wcfg = uw_chk.get_all('wireless', ws);
-					if (!wcfg || wcfg['.type'] != 'wifi-iface' || wcfg.mode != 'ap' || wcfg.network == 'abs_guest')
-						return { ok: false, error: 'Invalid Wi-Fi SSID selected for bridging.' };
-					if (!seen_w[ws]) { seen_w[ws] = true; push(bwifi, ws); }
-				}
+			const seen_p = {};
+			for (let p in as_list(a.bridge_ports)) {
+				const pn = lc(trim(`${p}`));
+				if (index(LAN_PORTS, pn) < 0)
+					return { ok: false, error: 'Invalid LAN port selected.' };
+				if (mode == 'none' && pn == port)
+					return { ok: false, error: `LAN ${substr(pn, 3)} cannot bridge to itself when used as the WAN uplink.` };
+				if (!seen_p[pn]) { seen_p[pn] = true; push(bports, pn); }
+			}
+			const uw_chk = cursor(); uw_chk.load('wireless');
+			const seen_w = {};
+			for (let sid in as_list(a.bridge_wifi)) {
+				const ws = trim(`${sid}`);
+				const wcfg = uw_chk.get_all('wireless', ws);
+				if (!wcfg || wcfg['.type'] != 'wifi-iface' || wcfg.mode != 'ap' || wcfg.network == 'abs_guest')
+					return { ok: false, error: 'Invalid Wi-Fi SSID selected.' };
+				if (!seen_w[ws]) { seen_w[ws] = true; push(bwifi, ws); }
 			}
 
 			const username = trim(`${a.username ?? ''}`);
@@ -1332,6 +1328,10 @@ const methods = {
 				for (let sid in bwifi)
 					wifi_ov[sid] = iface;
 			} else {
+				for (let p in bports)
+					if (p != port) port_ov[p] = 'lan';
+				for (let sid in bwifi)
+					wifi_ov[sid] = 'lan';
 				u.set('network', iface, 'device', device);
 				const dl = [];
 				if (length(dns1)) push(dl, dns1);
