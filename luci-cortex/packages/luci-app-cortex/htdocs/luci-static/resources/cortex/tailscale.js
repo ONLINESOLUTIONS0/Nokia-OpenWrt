@@ -179,7 +179,7 @@ return baseclass.extend({
 
 		const inKey = E('input', { 'type': 'password', 'class': 'cbi-input-text', 'autocomplete': 'off', 'placeholder': 'tskey-auth-...' });
 		const inRoutes = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': '192.168.1.0/24', 'placeholder': '192.168.1.0/24' });
-		const inHost = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': b.hostname || '', 'placeholder': 'ABSNet-G2425G' });
+		const inHost = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': b.hostname || '', 'placeholder': 'ABSNet' });
 		const chkAcc = E('input', { 'type': 'checkbox' });
 		const chkExit = E('input', { 'type': 'checkbox' });
 		const connect = () => {

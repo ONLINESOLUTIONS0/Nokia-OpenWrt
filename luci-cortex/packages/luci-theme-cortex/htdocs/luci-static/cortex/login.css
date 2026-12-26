@@ -179,6 +179,11 @@ body.cx-blank .u-login-form .u-login-btn:hover {
 	aspect-ratio: 348 / 446;
 	filter: drop-shadow(0 24px 36px rgba(4, 44, 102, 0.16));
 }
+.u-login-photo-wrap.is-wide {
+	width: min(76%, 440px);
+	height: auto;
+	max-height: min(44vh, 380px);
+}
 .u-login-photo {
 	display: block;
 	width: 100%;

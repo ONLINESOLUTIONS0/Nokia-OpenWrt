@@ -369,8 +369,9 @@ const methods = {
 			const wan = feat.read_ifaces_live(read_optical(), un);
 			const us = cursor();
 			us.load('system');
-			const hostname = us.get('system', '@system[0]', 'hostname') ?? 'ABSNet-G2425G';
-			const model = trim(readfile('/tmp/sysinfo/model') ?? 'Nokia G-2425G');
+			const rawHost = us.get('system', '@system[0]', 'hostname');
+			const hostname = (rawHost && rawHost != 'OpenWrt') ? rawHost : 'ABSNet';
+			const model = trim(readfile('/tmp/sysinfo/model') ?? 'ABSNet Router');
 
 			const ports = [];
 			for (let p in [ 'lan1', 'lan2', 'lan3', 'lan4' ]) {
@@ -983,8 +984,9 @@ const methods = {
 				});
 			});
 			const us = cursor(); us.load('system');
-			const hostname = us.get('system', '@system[0]', 'hostname') ?? 'ABSNet-G2425G';
-			const model = trim(readfile('/tmp/sysinfo/model') ?? 'Nokia G-2425G');
+			const rawHost = us.get('system', '@system[0]', 'hostname');
+			const hostname = (rawHost && rawHost != 'OpenWrt') ? rawHost : 'ABSNet';
+			const model = trim(readfile('/tmp/sysinfo/model') ?? 'ABSNet Router');
 			const ports = [];
 			for (let p in [ 'lan1', 'lan2', 'lan3', 'lan4' ]) {
 				const car = trim(readfile(`/sys/class/net/${p}/carrier`) ?? '0');

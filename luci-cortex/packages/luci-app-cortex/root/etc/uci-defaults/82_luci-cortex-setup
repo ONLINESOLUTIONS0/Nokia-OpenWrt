@@ -54,15 +54,19 @@ if [ -z "$reason" ]; then
 
 	if [ "$(uci -q get system.@system[0].g2425g_defaults)" = 1 ]; then
 		reason=customised
-	elif [ -n "$host" ] && [ "$host" != OpenWrt ] && [ "$host" != ABSNet-G2425G ]; then
-		reason=customised
 	elif [ -s "$R/etc/dropbear/authorized_keys" ]; then
 		reason=customised
 	else
-		case "$lan" in
-			''|192.168.1.1|192.168.1.254|192.168.1.1/24|192.168.1.254/24) ;;
+		case "$host" in
+			''|OpenWrt|openwrt|absnet|ABSNet|ABSNet-G2425G|ABSNet-G140W-F|ABSNet-G140WF|ABSNet-AAP-321NK|ABSNet-AAP321NK|ABSNet-Router) ;;
 			*) reason=customised ;;
 		esac
+		if [ -z "$reason" ]; then
+			case "$lan" in
+				''|192.168.1.1|192.168.1.254|192.168.1.1/24|192.168.1.254/24) ;;
+				*) reason=customised ;;
+			esac
+		fi
 	fi
 
 	if [ -z "$reason" ]; then

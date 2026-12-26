@@ -880,8 +880,8 @@ return view.extend({
 		dom.content(this.console, [
 			E('section', { 'class': 'u-box u-console' }, [
 				E('div', { 'class': 'u-dident' }, [ brand.PHOTO_MODEL.test(b.model || '')
-					? E('img', { 'class': 'u-dphoto', 'src': `${L.resource('cortex/router-sm.webp')}?v=${L.env.resource_version}`, 'alt': '', 'width': 46, 'height': 38 })
-					: cui.glyph('gateway'), E('strong', {}, [ b.hostname || '?' ]) ]),
+					? E('img', { 'class': 'u-dphoto', 'src': `${L.resource(brand.photoSm(b.model))}?v=${L.env.resource_version}`, 'alt': '', 'width': 46, 'height': 38 })
+					: cui.glyph('gateway'), E('strong', {}, [ (b.hostname && b.hostname !== 'OpenWrt') ? b.hostname : 'ABSNet OS' ]) ]),
 				E('div', { 'class': 'u-chain' }, [
 					chainItem('router', 1, _('Gateway')),
 					E('i', { 'class': 'u-chain-l' }),
@@ -1010,7 +1010,7 @@ return view.extend({
 				E('div', { 'class': 'abs-topo' }, [
 					topoNode('globe', _('Internet'), isOnline ? (ip4 || _('Online')) : isBridge ? _('Bridged') : _('Disconnected'), L.url('admin/settings/internet'), isOnline ? 'ok' : isBridge ? 'bridge' : 'off'),
 					E('span', { 'class': `abs-tline${isOnline ? ' ok' : ''}` }),
-					topoNode('router', b.hostname || 'ABSNet-G2425G', relTag, L.url('admin/settings/management'), 'main'),
+					topoNode('router', (b.hostname && b.hostname !== 'OpenWrt') ? b.hostname : 'ABSNet', relTag, L.url('admin/settings/management'), 'main'),
 					E('span', { 'class': 'abs-tline ok' }),
 					topoNode('wifi', _('Wi-Fi & LAN'), _('%d/%d radios · %d/%d ports').format(aps, s.radios.length || 2, portsUp, portsTot), L.url('admin/ports'), aps ? 'ok' : ''),
 					E('span', { 'class': 'abs-tline ok' }),

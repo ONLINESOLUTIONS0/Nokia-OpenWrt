@@ -327,7 +327,7 @@ echo "dropbear log (newest 60 lines):"; logread -e dropbear 2>/dev/null | tail -
 		text = substr(text, 0, MAX - 200 * 1024) + '\n\n[... cut: the report was too long ...]\n\n' + substr(text, -(200 * 1024 - 100));
 	}
 
-	let hdr = 'G-2425G OpenWrt issue report. Made by the router and redacted before you saw it:\n' +
+	let hdr = 'ABSNet OS issue report. Made by the router and redacted before you saw it:\n' +
 		'addresses, MAC addresses, phone numbers, user names, passwords, Wi-Fi names, serials\n' +
 		'and device names are replaced by tokens like <v4-1>. Read it before you share it.\n' +
 		`Hidden: ${join(', ', map(sort(keys(red.counts)), (k) => `${k} ${red.counts[k]}`)) || 'nothing'}\n`;

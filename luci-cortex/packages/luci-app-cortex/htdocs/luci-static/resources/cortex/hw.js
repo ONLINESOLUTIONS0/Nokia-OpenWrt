@@ -117,7 +117,7 @@ return baseclass.extend({
 			{ state: 'done', title: _('Optics calibration tool'), href: g('75-offline-register-image-generator-gpontoolsux3320_emupy'),
 				text: _('Builds the laser driver settings from the calibration data, offline (prototype).') },
 			{ state: st ? 'done' : 'next', title: _('Driver package for this firmware'), href: plan,
-				text: _('Build the optics and I2C drivers for the OpenWrt kernel.') },
+				text: _('Build the optics and I2C drivers for the router kernel.') },
 			{ state: 'done', title: _('Read-only optics check on a test firmware'), href: plan,
 				text: _('First access to the optics chip.') },
 			{ state: 'done', title: _('Laser-off check'), href: plan,

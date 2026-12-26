@@ -26,7 +26,7 @@
 const warn = (nodes) => E('div', { 'class': 'u-sinfo warn' }, [ data.icon('triangle-alert'), E('span', {}, [].concat(nodes)) ]);
 const link = (a) => E('a', { 'href': `http://${a}/`, 'target': '_blank', 'rel': 'noopener' }, [ `http://${a}/` ]);
 const bandName = (radio) => data.BAND[data.bandOf(uci.get('wireless', radio))] || radio || '-';
-const hostname = () => uci.get_first('system', 'system', 'hostname') || 'ABSNet-G2425G';
+const hostname = () => { const h = uci.get_first('system', 'system', 'hostname'); return (h && h !== 'OpenWrt') ? h : 'ABSNet'; };
 
 /* the limits, in plain words */
 function limits() {

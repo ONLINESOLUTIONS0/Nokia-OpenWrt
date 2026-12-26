@@ -609,9 +609,10 @@ const methods = {
 			const udd = cursor(); udd.load('ddns');
 			const uvc = cursor(); uvc.load('g2425g-voice');
 
-			const hostname = us.get('system', '@system[0]', 'hostname') ?? 'ABSNet-G2425G';
-			const model = trim(readfile('/tmp/sysinfo/model') ?? 'Nokia G-2425G');
-			const board_name = trim(readfile('/tmp/sysinfo/board_name') ?? 'nokia,g-2425g');
+			const rawHost = us.get('system', '@system[0]', 'hostname');
+			const hostname = (rawHost && rawHost != 'OpenWrt') ? rawHost : 'ABSNet';
+			const model = trim(readfile('/tmp/sysinfo/model') ?? 'ABSNet Router');
+			const board_name = trim(readfile('/tmp/sysinfo/board_name') ?? 'absnet,router');
 			const rel = read_release();
 			const optical = read_optical();
 			const wan_info = feat.read_ifaces_live(optical, un);

@@ -167,11 +167,12 @@
 	http.prepare_content('text/html; charset=UTF-8');
 -%}
 
+{% const ui_host = (!hostname || hostname == 'OpenWrt') ? 'ABSNet OS' : hostname; %}
 <!DOCTYPE html>
 <html lang="{{ dispatcher.lang }}" data-theme-default="{{ darkpref }}">
 	<head>
 		<meta charset="utf-8">
-		<title>{{ striptags(`${hostname}${dispatched?.title ? ` | ${_(dispatched.title)}` : ''}`) }}</title>
+		<title>{{ striptags(`${ui_host}${dispatched?.title ? ` | ${_(dispatched.title)}` : ''}`) }}</title>
 		<meta name="viewport" content="width=device-width, initial-scale=1">
 		<meta name="darkreader-lock">
 		<meta name="theme-color" content="#f4f5f6">
@@ -358,7 +359,7 @@
 				{% elif (cxbrand): %}
 				<img class="u-logo" src="{{ cxbrand.url }}" style="aspect-ratio:{{ cxbrand.r }}" alt="">
 				{% endif %}
-				<span class="u-appname-t">{{ striptags(hostname) }}</span>
+				<span class="u-appname-t">{{ striptags(ui_host) }}</span>
 			</span>
 			<div id="u-uimode" class="abs-mode-switch" role="group" aria-label="{{ _('View mode') }}">
 				<button type="button" data-uimode="simple" aria-pressed="true">{{ _('Simple') }}</button>
@@ -385,7 +386,7 @@
 			</button>
 			<div id="u-usermenu" role="menu" hidden>
 				<div class="u-um-head">
-					<strong>{{ striptags(hostname) }}</strong>
+					<strong>{{ striptags(ui_host) }}</strong>
 					<span>{{ striptags(boardinfo.model ?? '') }}</span>
 				</div>
 				<div class="u-um-label">{{ _('Appearance') }}</div>
@@ -403,7 +404,7 @@
 				<a class="u-um-item" role="menuitem" href="{{ url(is_cust ? 'admin/customer-logout' : 'admin/logout') }}" onclick="try{sessionStorage.removeItem('luci-session-store');localStorage.removeItem('cxm:/session');}catch(e){}">
 					<svg class="cx-icon" aria-hidden="true"><use href="{{ media }}/icons.svg?v={{ cxv }}#i-log-out"/></svg>{{ _('Log out') }}
 				</a>
-				<div class="u-um-ver">ABSNet OS &middot; {{ striptags(boardinfo.model ?? 'G-2425G') }}</div>
+				<div class="u-um-ver">ABSNet OS &middot; {{ striptags(boardinfo.model ?? 'ABSNet Router') }}</div>
 			</div>
 		</header>
 
@@ -420,8 +421,8 @@
 			</label>
 			<ul class="u-snav-list" id="u-snav-list"></ul>
 			<div class="u-snav-foot">
-				<span>ABSNet OS &middot; {{ striptags(boardinfo.model ?? 'G-2425G') }}</span>
-				<span>{{ striptags(hostname) }}</span>
+				<span>ABSNet OS &middot; {{ striptags(boardinfo.model ?? 'ABSNet Router') }}</span>
+				<span>{{ striptags(ui_host) }}</span>
 			</div>
 		</aside>
 		{% elif (kind == 'side'): %}

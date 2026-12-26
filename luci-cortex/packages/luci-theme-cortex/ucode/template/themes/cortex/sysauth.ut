@@ -6,9 +6,13 @@
 
 {% const cx = {}; include('header', { blank_page: true, cx_out: cx }) %}
 {% const board = ubus.call('system', 'board') ?? {}; %}
-{# the product photo is of the G-2425G with external antennas; other boards get the name alone
+{# the product photo shows dual-antenna Nokia/ABSNet hardware; other boards get the name alone
    (the pattern is cortex/brand.js PHOTO_MODEL too; tests/brand checks they match) #}
-{% const photo = match(board.model ?? '', /G-2425G/) ? `${media}/router.webp?v=${cx.v}` : null; %}
+{% const photo_ok = match(board.model ?? '', /G-2425G|G-?140W/);
+   const is_g140w = match(board.model ?? '', /G-?140W/);
+   const photo = photo_ok ? `${media}/${is_g140w ? 'router-g140wf.webp' : 'router.webp'}?v=${cx.v}` : null;
+   const photo_w = is_g140w ? 700 : 348;
+   const photo_h = is_g140w ? 578 : 446; %}
 
 <link rel="stylesheet" href="{{ media }}/login.css?v={{ cx.v }}">
 <main class="u-login">
@@ -74,16 +78,14 @@
 		<button type="submit" class="btn cbi-button-positive important u-login-btn">{{ _('Sign In') }}</button>
 	</form>
 
-	<div class="u-login-foot">ABSNet OS &middot; {{ striptags(board.model ?? 'G-2425G') }}</div>
+	<div class="u-login-foot">ABSNet OS &middot; {{ striptags(board.model ?? 'ABSNet Router') }}</div>
 </section>
 <aside class="u-login-hero" aria-hidden="true">
 	{% if (photo): %}
-	<div class="u-login-photo-wrap">
-		<img class="u-login-photo" src="{{ photo }}" width="348" height="446" alt="" decoding="async">
-		{% if (cx.brand && !cx.brand.custom): %}
-		<img class="u-login-router-brand" src="{{ media }}/brand-logo.svg?v={{ cx.v }}" alt="ABSNet">
-		{% elif (cx.brand?.url): %}
-		<img class="u-login-router-brand" src="{{ cx.brand.url }}" alt="ABSNet">
+	<div class="u-login-photo-wrap{{ is_g140w ? ' is-wide' : '' }}" style="aspect-ratio:{{ photo_w }}/{{ photo_h }}">
+		<img class="u-login-photo" src="{{ photo }}" width="{{ photo_w }}" height="{{ photo_h }}" alt="ABSNet Router" decoding="async">
+		{% if (cx.brand?.custom && cx.brand?.url): %}
+		<img class="u-login-router-brand" src="{{ cx.brand.url }}" alt="Brand">
 		{% endif %}
 	</div>
 	{% endif %}

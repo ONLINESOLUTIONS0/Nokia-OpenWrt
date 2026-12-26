@@ -25,7 +25,8 @@ const DIR = L.resource(`../${CUSTOM_DIR}`);
 const SHIPPED = L.resource('../cortex/brand-logo.svg');
 /* boards the login page's product photo shows (sysauth.ut keeps the same
    pattern; tests/brand checks they match) */
-const PHOTO_MODEL = /G-2425G/;
+const PHOTO_MODEL = /G-2425G|G-?140W/;
+const photoSm = (model) => /G-?140W/.test(model || '') ? 'cortex/router-g140wf-sm.webp' : 'cortex/router-sm.webp';
 const MIME = { svg: 'image/svg+xml', png: 'image/png' };
 
 function b64(buf) {
@@ -43,6 +44,7 @@ return baseclass.extend({
 	LOGO_TYPES: LOGO_TYPES,
 	CUSTOM_DIR: CUSTOM_DIR,
 	PHOTO_MODEL: PHOTO_MODEL,
+	photoSm: photoSm,
 
 	/* the control for a set.Form text row */
 	control() {

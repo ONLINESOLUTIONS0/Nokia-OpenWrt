@@ -308,7 +308,7 @@ return baseclass.extend({
 			this.nav,
 			E('div', { 'class': 'abc-side-foot' }, [
 				E('strong', {}, [ 'ABSNet OS' ]),
-				E('span', {}, [ this.simple ? _('Simple Mode') : _('Nokia G-2425G · Root') ])
+				E('span', {}, [ this.simple ? _('Simple Mode') : `${this.d.system?.model || 'ABSNet OS'} · ${_('Root')}` ])
 			])
 		]);
 		this.headerMeta = E('div', { 'class': 'abc-subbar' });
@@ -431,12 +431,14 @@ return baseclass.extend({
 		const def = this.sectionDef(this.tab);
 		const subObj = def.children.find(([ cid ]) => cid == this.sub);
 		const pageTitle = subObj ? `${def.label} · ${_(subObj[1])}` : _(def.label);
+		const hostName = (sys.hostname && sys.hostname !== 'OpenWrt') ? sys.hostname : 'ABSNet';
+		const modelName = sys.model || 'ABSNet Router';
 		syncHeaderPill(online, ws.ip);
 
 		dom.content(this.sideHead, [
 			E('span', { 'class': `abc-side-ic is-${online ? 'ok' : 'off'}` }, [ ic('router') ]),
 			E('div', { 'class': 'abc-side-meta' }, [
-				E('strong', {}, [ sys.hostname || 'ABSNet-G2425G' ]),
+				E('strong', {}, [ hostName ]),
 				E('small', {}, [ online ? _('Online') : _('Offline') ])
 			])
 		]);
@@ -447,8 +449,8 @@ return baseclass.extend({
 					E('h1', { 'class': 'abc-title' }, [ pageTitle ]),
 					E('p', { 'class': 'abc-subtitle' }, [
 						this.simple
-							? `${sys.model || 'Nokia G-2425G'} · ${sys.hostname || 'ABSNet-G2425G'}`
-							: `${sys.model || 'Nokia G-2425G'} · ${sys.hostname || 'ABSNet-G2425G'}${slotTxt ? ` · ${slotTxt}` : ''}`
+							? `${modelName} · ${hostName}`
+							: `${modelName} · ${hostName}${slotTxt ? ` · ${slotTxt}` : ''}`
 					])
 				]),
 				E('div', { 'class': 'abc-top-right' }, [
@@ -592,7 +594,7 @@ return baseclass.extend({
 				E('div', { 'class': 'abs-topo' }, [
 					tnode('globe', _('Internet'), online ? (ws.ip || _('Connected')) : _('Offline'), online ? 'ok' : 'off', () => this.go('internet')),
 					E('span', { 'class': `abs-tline${online ? ' ok' : ''}` }),
-					tnode('router', sys.hostname || 'ABSNet-G2425G', lan.ipaddr || '192.168.1.254', 'main', () => this.go('lanports', 'lan')),
+					tnode('router', (sys.hostname && sys.hostname !== 'OpenWrt') ? sys.hostname : 'ABSNet', lan.ipaddr || '192.168.1.254', 'main', () => this.go('lanports', 'lan')),
 					E('span', { 'class': 'abs-tline ok' }),
 					tnode('wifi', _('Wi-Fi'), primaryWf ? primaryWf.ssid : _('Off'), wifi.some((w) => w.enabled) ? 'ok' : '', () => this.go('wifi')),
 					E('span', { 'class': 'abs-tline ok' }),
@@ -901,7 +903,7 @@ return baseclass.extend({
 					E('div', { 'class': 'abc-card' }, [
 						E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('router'), E('strong', {}, [ _('Device Information') ]) ]) ]),
 						E('div', { 'class': 'abc-wifi-quick' }, [
-							kvRow(_('Model'), sys.model || 'Nokia G-2425G'),
+							kvRow(_('Model'), sys.model || 'ABSNet Router'),
 							kvRow(_('Hostname'), sys.hostname || '-'),
 							kvRow(_('Firmware Build'), sys.revision || 'ABSNet OS'),
 							kvRow(_('Kernel'), sys.kernel || '-'),
@@ -1290,7 +1292,7 @@ return baseclass.extend({
 						E('span', { 'class': `abc-badge ${updStatus.cls}` }, [ updStatus.txt ])
 					]),
 					E('div', { 'class': 'abc-wifi-quick' }, [
-						kvRow(_('Repository'), upd?.repo || 'ONLINESOLUTIONS0/Nokia-OpenWrt'),
+						kvRow(_('Repository'), upd?.repo || 'ABSNet Official'),
 						kvRow(_('Installed'), upd?.installed?.release || this.d.system?.revision || 'ABSNet OS'),
 						kvRow(_('Latest Release'), upd?.latest?.tag ? `${upd.latest.tag}${upd.latest.published ? ` · ${upd.latest.published.slice(0, 10)}` : ''}` : _('Not checked yet'))
 					]),
@@ -1303,7 +1305,7 @@ return baseclass.extend({
 				]),
 				E('div', { 'class': 'abc-card' }, [
 					E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('hard-drive-download'), E('strong', {}, [ _('Manual Firmware Upload (.bin)') ]) ]) ]),
-					E('p', { 'class': 'abc-info-p' }, [ _('Upload a sysupgrade .bin image for Nokia G-2425G. The image is verified with sysupgrade -T before writing; stock Nokia firmware in Slot A stays untouched.') ]),
+					E('p', { 'class': 'abc-info-p' }, [ _('Upload a sysupgrade .bin image for %s. The image is verified with sysupgrade -T before writing.').format(sys.model || 'this router') ]),
 					E('div', { 'class': 'abc-field abc-chk' }, [ togRow(chkKeep, _('Keep current settings')) ]),
 					E('div', { 'class': 'abr-sys-acts' }, [
 						E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': (ev) => {
@@ -1440,7 +1442,7 @@ return baseclass.extend({
 				E('div', { 'class': 'abs-topo' }, [
 					tnode('globe', _('Internet'), online ? (ws.ip || _('Connected')) : _('Offline'), online ? 'ok' : 'off', () => this.go('internet')),
 					E('span', { 'class': `abs-tline${online ? ' ok' : ''}` }),
-					tnode('router', sys.hostname || 'ABSNet-G2425G', lan.ipaddr || '192.168.1.254', 'main', () => this.go('lan')),
+					tnode('router', (sys.hostname && sys.hostname !== 'OpenWrt') ? sys.hostname : 'ABSNet', lan.ipaddr || '192.168.1.254', 'main', () => this.go('lan')),
 					E('span', { 'class': 'abs-tline ok' }),
 					tnode('wifi', _('Wi-Fi'), primaryWf ? primaryWf.ssid : _('Off'), wfList.some((w) => w.enabled) ? 'ok' : '', () => this.go('wifi')),
 					E('span', { 'class': 'abs-tline ok' }),
@@ -1880,7 +1882,7 @@ return baseclass.extend({
 				E('div', { 'class': 'abs-topo' }, [
 					tnode('globe', _('Internet'), online ? (ws.ip || _('Online')) : _('Offline'), online ? 'ok' : 'off', () => this.go('status', 'wan')),
 					E('span', { 'class': `abs-tline${online ? ' ok' : ''}` }),
-					tnode('router', sys.hostname || 'ABSNet-G2425G', `LAN ${lan.ipaddr || '192.168.1.254'}`, 'main', () => this.go('network', 'lan')),
+					tnode('router', (sys.hostname && sys.hostname !== 'OpenWrt') ? sys.hostname : 'ABSNet', `LAN ${lan.ipaddr || '192.168.1.254'}`, 'main', () => this.go('network', 'lan')),
 					E('span', { 'class': 'abs-tline ok' }),
 					tnode('wifi', _('Wi-Fi'), primaryWf ? primaryWf.ssid : _('Off'), wifi.some((w) => w.enabled) ? 'ok' : '', () => this.go('network', 'wifi')),
 					E('span', { 'class': 'abs-tline ok' }),
@@ -1962,8 +1964,8 @@ return baseclass.extend({
 					E('div', { 'class': 'abc-card' }, [
 						E('div', { 'class': 'abc-card-h' }, [ E('div', { 'class': 'abc-card-t' }, [ ic('router'), E('strong', {}, [ _('Device Information') ]) ]) ]),
 						E('div', { 'class': 'abc-wifi-quick' }, [
-							kvRow(_('Model'), sys.model || 'Nokia G-2425G'),
-							kvRow(_('Board'), sys.board_name || 'nokia,g-2425g'),
+							kvRow(_('Model'), sys.model || 'ABSNet Router'),
+							kvRow(_('Board'), sys.board_name || '-'),
 							kvRow(_('Hostname'), sys.hostname || '-'),
 							kvRow(_('Firmware Build'), sys.revision || 'ABSNet OS'),
 							kvRow(_('Target / Arch'), `${sys.target || '-'} (${sys.arch || '-'})`),

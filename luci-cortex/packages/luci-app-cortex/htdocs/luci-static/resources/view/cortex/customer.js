@@ -194,18 +194,19 @@ return view.extend({
 	drawHeader() {
 		const o = this.ov;
 		const online = !!o.wan_up;
+		const custHost = (o.hostname && o.hostname !== 'OpenWrt') ? o.hostname : 'ABSNet';
 		dom.content(this.sideHead, [
 			E('span', { 'class': `abc-side-ic is-${online ? 'ok' : 'off'}` }, [ ic('router') ]),
 			E('div', { 'class': 'abc-side-meta' }, [
-				E('strong', {}, [ o.hostname || 'ABSNet-G2425G' ]),
+				E('strong', {}, [ custHost ]),
 				E('small', {}, [ online ? _('Online') : _('Offline') ])
 			])
 		]);
 		dom.content(this.headerMeta, [
 			E('div', { 'class': 'abc-welcome' }, [
 				E('div', {}, [
-					E('h1', { 'class': 'abc-title' }, [ o.hostname || 'ABSNet-G2425G' ]),
-					E('p', { 'class': 'abc-subtitle' }, [ _('Customer Router Portal · %s').format(o.model || 'G-2425G') ])
+					E('h1', { 'class': 'abc-title' }, [ custHost ]),
+					E('p', { 'class': 'abc-subtitle' }, [ _('Customer Router Portal · %s').format(o.model || 'ABSNet Router') ])
 				]),
 				E('div', { 'class': 'abc-top-right' }, [
 					E('span', { 'class': `abc-state-pill is-${online ? 'ok' : 'off'}` }, [
@@ -854,7 +855,7 @@ return view.extend({
 				E('div', { 'class': 'abs-topo' }, [
 					tnode('globe', _('Internet'), online ? (o.wan_ip || _('Online')) : _('Offline'), online ? 'ok' : 'off', () => this.refreshAll()),
 					E('span', { 'class': `abs-tline${online ? ' ok' : ''}` }),
-					tnode('router', o.hostname || 'ABSNet-G2425G', `LAN ${o.lan_ip || '192.168.1.254'}`, 'main', () => this.go('overview')),
+					tnode('router', (o.hostname && o.hostname !== 'OpenWrt') ? o.hostname : 'ABSNet', `LAN ${o.lan_ip || '192.168.1.254'}`, 'main', () => this.go('overview')),
 					E('span', { 'class': 'abs-tline ok' }),
 					tnode('wifi', _('Wi-Fi'), primaryWf ? primaryWf.ssid : _('Off'), radios.some((r) => r.enabled) ? 'ok' : '', () => this.go('wifi')),
 					E('span', { 'class': 'abs-tline ok' }),
