@@ -8,7 +8,7 @@ on:
       release:
         description: 'Release name stamped into the image (must NOT start with v unless signed)'
         required: false
-        default: 'absnet-v2026.12.61'
+        default: 'absnet-v2026.12.62'
       publish_release:
         description: 'Publish compiled files as a GitHub pre-release'
         type: boolean
@@ -30,7 +30,7 @@ jobs:
       DIST: ${{ github.workspace }}/dist
       DEVICE_DIR: ${{ github.workspace }}/g2425g-openwrt/device
       REPO: ${{ github.repository }}
-      RELEASE: ${{ github.event.inputs.release || 'absnet-v2026.12.61' }}
+      RELEASE: ${{ github.event.inputs.release || 'absnet-v2026.12.62' }}
       FLAVOUR: release
       CCACHE: '1'
     steps:
